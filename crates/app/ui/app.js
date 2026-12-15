@@ -3,6 +3,9 @@
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 const $ = (s) => document.querySelector(s);
 
+const ICON_EYE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const ICON_EYE_OFF = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.9 17.9A10.7 10.7 0 0 1 12 19c-6.4 0-10-7-10-7a18.5 18.5 0 0 1 4.1-5.1M9.9 5.2A9.7 9.7 0 0 1 12 5c6.4 0 10 7 10 7a18.6 18.6 0 0 1-2.2 3.2M14.1 14.2a3 3 0 0 1-4.2-4.2"/><path d="M2 2l20 20"/></svg>';
+
 let st = null;
 let showPw = false;
 let busy = false;
@@ -66,6 +69,11 @@ function render() {
   $(".id-card .label").textContent = st.id_is_local ? "Deine ID (nur LAN)" : "Deine ID";
   $("#password").textContent = showPw ? st.password : "•".repeat(st.password.length);
   $("#toggle-pw").title = showPw ? "Verbergen" : "Anzeigen";
+  $("#toggle-pw").setAttribute("aria-label", showPw ? "Passwort verbergen" : "Passwort anzeigen");
+  if ($("#toggle-pw").dataset.state !== String(showPw)) {
+    $("#toggle-pw").innerHTML = showPw ? ICON_EYE_OFF : ICON_EYE;
+    $("#toggle-pw").dataset.state = String(showPw);
+  }
 
   $("#lan-toggle").checked = st.lan_enabled;
   $("#lan-info").textContent = st.lan_enabled
