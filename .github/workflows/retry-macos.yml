@@ -1,0 +1,47 @@
+name: Mac-Build erneut versuchen
+
+# GitHub bricht Mac-Jobs ab, wenn längere Zeit kein Mac-Runner frei ist
+# („not acquired by Runner … capacity constraints“). Dann startet dieser
+# Workflow den Mac-Job nach einer Pause neu – bis zu 5 Versuche.
+# Das Release (Windows/Linux/Server) ist davon nicht betroffen; die Mac-Dateien
+# werden angehängt, sobald ein Versuch durchläuft.
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.run_attempt < 6
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mac-Job prüfen und ggf. neu starten
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          JOBS=$(gh api "repos/$REPO/actions/runs/$RUN/jobs")
+          MAC_ID=$(echo "$JOBS" | jq -r '.jobs[] | select(.name | startswith("macOS")) | .id')
+          MAC=$(echo "$JOBS" | jq -r '.jobs[] | select(.name | startswith("macOS")) | .conclusion')
+          echo "Mac-Job: $MAC (Versuch $ATTEMPT)"
+          if [ "$MAC" != "cancelled" ]; then
+            echo "Kein Kapazitätsabbruch – nichts zu tun."; exit 0
+          fi
+          if ! gh api "repos/$REPO/check-runs/$MAC_ID/annotations" --jq '.[].message' | grep -qi "not acquired\|capacity"; then
+            echo "Mac-Job wurde aus anderem Grund abgebrochen – kein Neustart."; exit 0
+          fi
+          # Pause wächst mit jedem Versuch (5, 10, 15 … Minuten)
+          WAIT=$(( ATTEMPT * 300 ))
+          echo "Kein Mac-Runner frei – neuer Versuch in $(( WAIT / 60 )) Minuten."
+          sleep "$WAIT"
+          gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs"
+          echo "Mac-Job neu gestartet."
