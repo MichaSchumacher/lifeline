@@ -49,7 +49,7 @@ async function copy(text, what) {
   toast(`${what} kopiert`);
 }
 
-function render() {
+let render = function () {
   const noService = st === null;
   $("#no-service").classList.toggle("hidden", !noService);
   if (noService) {
@@ -88,7 +88,7 @@ function render() {
   $("#server").textContent = st.server_url || "–";
   const kind = st.client_kind || st.build_kind;
   $("#footer").textContent = `Version ${st.version} · ${kind === "full" ? "Full" : "Host"}`;
-}
+};
 
 async function refresh() {
   try {
@@ -174,5 +174,156 @@ $("#autostart-toggle").onchange = async (e) => {
 };
 invoke("get_autostart").then((on) => { $("#autostart-toggle").checked = on; }).catch(() => {});
 
+// --- Sitzungen -----------------------------------------------------------------
+
+let currentSession = null;   // ID der angezeigten Sitzung
+let chatSince = 0;
+const STATE_TEXT = {
+  connecting: "Verbinde …",
+  authenticating: "Anmeldung …",
+  waiting_approval: "Wartet auf Zustimmung am anderen Gerät …",
+  connected: "Verbunden",
+  closed: "Beendet",
+};
+const METHOD_TEXT = { rotating: "rotierendes Passwort", fixed: "festes Passwort", approved: "zugelassen", password: "Passwort", request: "Anfrage" };
+
+function pickSession() {
+  if (!st || !st.sessions) return null;
+  const open = st.sessions.filter((s) => s.state !== "closed");
+  const keep = st.sessions.find((s) => s.id === currentSession);
+  return keep || open.sort((a, b) => b.started_at - a.started_at)[0] || null;
+}
+
+function renderSession(s) {
+  const card = $("#session-card");
+  if (!s) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  card.classList.toggle("connected", s.state === "connected");
+  if (s.id !== currentSession) {
+    currentSession = s.id;
+    chatSince = 0;
+    $("#chat").innerHTML = "";
+  }
+  $("#session-role").textContent = s.role === "viewer" ? "Du unterstützt" : "Wird unterstützt von";
+  $("#session-peer").textContent = s.peer_name + (s.peer_id ? `  ·  ${fmtId(s.peer_id)}` : "");
+  const extra = [s.via ? s.via.toUpperCase() : "", s.method ? METHOD_TEXT[s.method] || s.method : ""].filter(Boolean).join(" · ");
+  $("#session-state").textContent = s.state === "closed"
+    ? `Beendet – ${s.reason || ""}`
+    : `${STATE_TEXT[s.state] || s.state}${extra ? " · " + extra : ""}`;
+  $("#chat-form").classList.toggle("hidden", s.state !== "connected");
+  $("#session-close").textContent = s.state === "closed" ? "Schließen" : "Beenden";
+}
+
+function addChat(lines) {
+  const box = $("#chat");
+  for (const l of lines) {
+    const d = document.createElement("div");
+    d.className = "msg" + (l.from_me ? " me" : "");
+    d.textContent = l.text;
+    const t = document.createElement("time");
+    t.textContent = new Date(l.ts * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    d.appendChild(t);
+    box.appendChild(d);
+    chatSince = Math.max(chatSince, l.seq);
+  }
+  if (lines.length) box.scrollTop = box.scrollHeight;
+}
+
+async function pollSession() {
+  if (!currentSession) return;
+  try {
+    const r = await invoke("session_poll", { sessionId: currentSession, since: chatSince });
+    if (r.session) renderSession(r.session);
+    addChat(r.chat || []);
+  } catch { /* Sitzung abgelaufen */ }
+}
+
+function renderPending() {
+  const p = st && st.pending;
+  $("#approval").classList.toggle("hidden", !p);
+  if (!p) return;
+  $("#approval-name").textContent = p.peer_name;
+  $("#approval-id").textContent = p.peer_id ? `ID ${fmtId(p.peer_id)}` : "Direkt im lokalen Netz";
+  $("#approval-left").textContent = `Wird in ${p.expires_in} s automatisch abgelehnt`;
+  $("#approval-bar").style.width = `${Math.max(0, Math.min(100, (p.expires_in / 30) * 100))}%`;
+  $("#approval").dataset.session = p.session_id;
+}
+
+async function answer(accept) {
+  const id = $("#approval").dataset.session;
+  if (!id) return;
+  $("#approval").classList.add("hidden");
+  try { st = await invoke("approve", { sessionId: id, accept }); } catch (e) { error(String(e)); }
+  render();
+}
+$("#approval-allow").onclick = () => answer(true);
+$("#approval-deny").onclick = () => answer(false);
+
+$("#connect-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const mode = e.submitter?.dataset.mode || "password";
+  const password = mode === "request" ? null : (f.get("password") || null);
+  if (mode === "password" && !password) return error("Bitte Passwort eingeben – oder „Anfrage senden“ wählen");
+  error("");
+  e.submitter.disabled = true;
+  try {
+    const r = await invoke("connect", { target: String(f.get("target")), password });
+    currentSession = null;
+    if (r.session) renderSession(r.session);
+    e.target.reset();
+  } catch (err) {
+    error(String(err));
+  } finally {
+    e.submitter.disabled = false;
+  }
+};
+
+$("#chat-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const input = e.target.text;
+  const text = input.value.trim();
+  if (!text || !currentSession) return;
+  input.value = "";
+  try {
+    await invoke("session_send", { sessionId: currentSession, text });
+    pollSession();
+  } catch (err) { error(String(err)); }
+};
+
+$("#session-close").onclick = async () => {
+  if (!currentSession) return;
+  const s = st?.sessions?.find((x) => x.id === currentSession);
+  if (!s || s.state === "closed") {
+    // Beendete Sitzung ausblenden
+    $("#session-card").classList.add("hidden");
+    currentSession = null;
+    dismissed.add(s?.id);
+    return;
+  }
+  try { await invoke("session_close", { sessionId: currentSession }); } catch (err) { error(String(err)); }
+};
+
+const dismissed = new Set();
+
+$("#support-name").onchange = async (e) => {
+  try { st = await invoke("set_support_name", { name: e.target.value }); toast("Name gespeichert"); }
+  catch (err) { error(String(err)); }
+};
+
+const baseRender = render;
+render = function () {
+  baseRender();
+  if (!st) return;
+  const isFull = (st.client_kind || st.build_kind) === "full" || st.build_kind === "full";
+  $("#connect-card").classList.toggle("hidden", !isFull);
+  const nameInput = $("#support-name");
+  if (document.activeElement !== nameInput) nameInput.value = st.support_name || "";
+  const s = pickSession();
+  renderSession(s && !dismissed.has(s.id) ? s : null);
+  renderPending();
+};
+
 refresh();
-setInterval(refresh, 2000);
+setInterval(refresh, 1000);
+setInterval(pollSession, 1000);

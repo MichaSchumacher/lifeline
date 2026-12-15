@@ -53,6 +53,7 @@ cargo build -p lifeline-server -p lifeline-client -p lifeline-app 2>&1 | tee .lo
 # --- Alte Testprozesse beenden ----------------------------------------------
 [ -f .localtest/server.pid ] && kill "$(cat .localtest/server.pid)" 2>/dev/null
 [ -f .localtest/agent.pid ] && kill "$(cat .localtest/agent.pid)" 2>/dev/null
+[ -f .localtest/host.pid ] && kill "$(cat .localtest/host.pid)" 2>/dev/null
 [ -f .localtest/app.pid ] && kill "$(cat .localtest/app.pid)" 2>/dev/null
 sleep 1
 
@@ -108,11 +109,40 @@ for d in json.load(sys.stdin):
 ONLINE=$(curl -sf -b $JAR $BASE/api/devices | json "sum(1 for x in d if x['online'])")
 [ "$ONLINE" -ge 1 ] || fail "Agent ist nicht online – siehe .localtest/agent.log"
 
+echo "== Zweiter Test-Agent als Host (Ziel für Sitzungen) =="
+TOKEN2=$(curl -sf -b $JAR -H 'Content-Type: application/json' \
+  -d "{\"label\":\"Test-Host\",\"client_kind\":\"host\",\"device_group_id\":\"$GID\",\"expires_in_hours\":1,\"max_uses\":1}" \
+  $BASE/api/enrollment-tokens | json "d['token']") || fail "Host-Token"
+rm -rf .localtest/host
+target/debug/lifeline --config-dir .localtest/host enroll --server $BASE --token "$TOKEN2" >/dev/null || fail "Host-Registrierung"
+nohup target/debug/lifeline --config-dir .localtest/host run > .localtest/host.log 2>&1 &
+echo $! > .localtest/host.pid
+sleep 3
+HOST_ID=$(target/debug/lifeline --config-dir .localtest/host status | awk -F': *' '/Geräte-ID/ {gsub(/ /,"",$2); print $2}')
+HOST_PW=$(target/debug/lifeline --config-dir .localtest/host status | awk -F': *' '/^Passwort/ {print $2}')
+echo "Host-ID: $HOST_ID"
+
+echo "== Sitzung testen: Full-Client → Host mit Passwort, Chat, Ende =="
+target/debug/lifeline --config-dir .localtest/agent connect "$HOST_ID" --password "$HOST_PW" --message "Hallo vom Test" \
+  || fail "Sitzung mit Passwort fehlgeschlagen – siehe .localtest/agent.log / host.log"
+sleep 2
+NEW_PW=$(target/debug/lifeline --config-dir .localtest/host status | awk -F': *' '/^Passwort/ {print $2}')
+[ "$NEW_PW" != "$HOST_PW" ] && echo "✓ Passwort wurde nach der Sitzung rotiert" || fail "Passwort wurde nicht rotiert"
+
+echo "== Falsches Passwort muss abgelehnt werden =="
+if target/debug/lifeline --config-dir .localtest/agent connect "$HOST_ID" --password "falsch123" 2>&1 | tee .localtest/wrongpw.log | grep -q "Falsches Passwort"; then
+  echo "✓ abgelehnt"
+else
+  fail "Falsches Passwort wurde nicht abgelehnt"
+fi
+
 echo "== Lifeline-App starten =="
 LIFELINE_SOCKET="$PWD/.localtest/agent/agent.sock" nohup target/debug/lifeline-app > .localtest/app.log 2>&1 &
 echo $! > .localtest/app.pid
 sleep 2
 kill -0 "$(cat .localtest/app.pid)" 2>/dev/null || fail "App ist abgestürzt – siehe .localtest/app.log"
+echo "Zum Ausprobieren in der App:  Partner-ID $HOST_ID  ·  Passwort: $(target/debug/lifeline --config-dir .localtest/host status | awk -F': *' '/^Passwort/ {print $2}')"
+echo "„Anfrage senden“ an sich selbst geht nicht – dafür einen zweiten Rechner nehmen."
 echo "App läuft (Menüleisten-Symbol oben rechts)."
 
 echo "ok" > .localtest/status

@@ -52,6 +52,7 @@ pub fn router() -> Router<AppState> {
         // Agent
         .route("/agent/enroll", post(agent::enroll))
         .route("/agent/ws", get(agent::ws_handler))
+        .route("/relay/{session_id}", get(crate::relay::ws_handler))
 }
 
 /// Namen für das Audit-Log nachschlagen (IDs sind für Menschen nicht lesbar).

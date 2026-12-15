@@ -8,15 +8,50 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 
 use crate::state::AgentState;
 
-fn handle_request(state: &AgentState, req: Request) -> Response {
-    let result = match req {
-        Request::Status => Ok(()),
-        Request::RotatePassword => state.rotate_password(),
-        Request::Reload => state.reload(),
+fn ok_status(state: &AgentState) -> Response {
+    Response { ok: true, error: None, status: Some(state.full_status()), session: None, chat: Vec::new() }
+}
+
+fn err(e: impl std::fmt::Display) -> Response {
+    Response { ok: false, error: Some(e.to_string()), status: None, session: None, chat: Vec::new() }
+}
+
+fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
+    let simple = |r: anyhow::Result<()>| match r {
+        Ok(()) => ok_status(state),
+        Err(e) => {
+            let mut resp = err(format!("{e:#}"));
+            resp.status = Some(state.full_status());
+            resp
+        }
     };
-    match result {
-        Ok(()) => Response { ok: true, error: None, status: Some(state.status()) },
-        Err(e) => Response { ok: false, error: Some(format!("{e:#}")), status: Some(state.status()) },
+    match req {
+        Request::Status => ok_status(state),
+        Request::RotatePassword => simple(state.rotate_password()),
+        Request::Reload => simple(state.reload()),
+        Request::SetSupportName { name } => simple(state.set_support_name(&name)),
+        Request::Connect { target, password } => {
+            match crate::session::connect(state.clone(), &target, password) {
+                Ok(info) => Response { session: Some(info), ..ok_status(state) },
+                Err(e) => err(format!("{e:#}")),
+            }
+        }
+        Request::SessionPoll { session_id, since } => match state.sessions.poll(&session_id, since) {
+            Some((info, chat)) => Response { ok: true, error: None, status: None, session: Some(info), chat },
+            None => err("Sitzung unbekannt"),
+        },
+        Request::SessionSend { session_id, text } => simple(state.sessions.send_chat(&session_id, text)),
+        Request::SessionClose { session_id } => {
+            state.sessions.request_close(&session_id);
+            ok_status(state)
+        }
+        Request::Approve { session_id, accept } => {
+            if state.sessions.answer(&session_id, accept) {
+                ok_status(state)
+            } else {
+                err("Die Anfrage ist nicht mehr offen")
+            }
+        }
     }
 }
 
@@ -29,7 +64,7 @@ where
     while let Ok(Some(line)) = lines.next_line().await {
         let resp = match serde_json::from_str::<Request>(&line) {
             Ok(req) => handle_request(&state, req),
-            Err(e) => Response { ok: false, error: Some(format!("Ungültige Anfrage: {e}")), status: None },
+            Err(e) => err(format!("Ungültige Anfrage: {e}")),
         };
         let mut out = serde_json::to_string(&resp).unwrap_or_default();
         out.push('\n');

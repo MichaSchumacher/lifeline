@@ -495,9 +495,15 @@ const AUDIT = {
   device_updated: { cat: "devices", text: (d) =>
     `hat Gerät „${d.device || "?"}“ bearbeitet${d.device_group ? ` – Gruppe „${d.device_group}“` : ""}${d.client_kind ? `, Typ ${KIND(d.client_kind)}` : ""}` },
   device_deleted: { cat: "devices", warn: true, text: (d) => `hat Gerät „${d.device || "?"}“ entfernt` },
+  session_requested: { cat: "sessions", text: (d) =>
+    `${d.supporter || "Supporter"} möchte sich mit „${d.target || "?"}“ verbinden (${d.kind === "request" ? "Anfrage" : "ID + Passwort"})` },
+  session_started: { cat: "sessions", text: (d) =>
+    `Sitzung gestartet mit ${d.supporter || "Supporter"}${d.method ? ` (${{ rotating: "rotierendes Passwort", fixed: "festes Passwort", approved: "vom Benutzer zugelassen" }[d.method] || d.method})` : ""}` },
+  session_rejected: { cat: "sessions", warn: true, text: (d) => `Sitzung abgelehnt (${d.supporter || "Supporter"})` },
+  session_ended: { cat: "sessions", text: (d) => `Sitzung beendet (${d.supporter || "Supporter"})` },
 };
 
-const AUDIT_CATS = { all: "Alle", login: "Anmeldungen", users: "Benutzer & Rechte", devices: "Geräte" };
+const AUDIT_CATS = { all: "Alle", sessions: "Sitzungen", login: "Anmeldungen", users: "Benutzer & Rechte", devices: "Geräte" };
 let auditCat = "all";
 
 async function renderAudit(view) {
@@ -516,7 +522,7 @@ async function renderAudit(view) {
         try { text = a ? a.text(r.detail || {}) : r.action.replace(/_/g, " "); } catch { text = r.action; }
         return `<tr class="${a?.warn ? "warn-row" : ""}">
           <td class="muted">${fmtDate(r.at)}</td>
-          <td>${esc(r.username || (r.action === "device_enrolled" ? "Gerät" : "System"))}</td>
+          <td>${esc(r.username || (r.action.startsWith("session_") || r.action === "device_enrolled" ? "Gerät" : "System"))}</td>
           <td>${esc(text)}</td>
           <td class="mono">${r.device_number ? fmtId(r.device_number) : "–"}</td></tr>`;
       }).join("") || '<tr><td colspan="4" class="muted">Keine Einträge</td></tr>'}</tbody>

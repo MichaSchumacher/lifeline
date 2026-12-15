@@ -155,6 +155,41 @@ pub enum AgentMessage {
     Pong {
         nonce: String,
     },
+    /// Full-Client möchte eine Sitzung zu einem anderen Gerät.
+    SessionRequest {
+        request_id: String,
+        target: DeviceId,
+        kind: SessionKind,
+        /// Anzeigename des Supporters (z. B. „Micha Schumacher“)
+        requester_name: String,
+    },
+    /// Host meldet Sitzungsereignisse fürs Audit-Log (ohne Inhalte).
+    SessionEvent {
+        session_id: String,
+        event: SessionEventKind,
+        #[serde(default)]
+        method: Option<String>,
+        #[serde(default)]
+        peer_name: Option<String>,
+    },
+}
+
+/// Wie sich der Supporter ausweist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    /// ID + Passwort
+    Password,
+    /// Anfrage, die am Host mit Ja/Nein beantwortet wird
+    Request,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionEventKind {
+    Started,
+    Rejected,
+    Ended,
 }
 
 /// Nachrichten vom Server an den Agent.
@@ -177,6 +212,29 @@ pub enum ServerMessage {
     RequestInfo,
     /// Gerät wurde in der Admin-UI gelöscht – Agent soll sich abmelden.
     Revoked,
+    /// An den Host: Ein Supporter möchte sich verbinden.
+    SessionOffer {
+        session_id: String,
+        relay_token: String,
+        kind: SessionKind,
+        peer_id: DeviceId,
+        peer_name: String,
+        /// Geräteschlüssel des Supporters (Base64) – der Host prüft den Handshake damit.
+        peer_public_key: String,
+    },
+    /// An den Supporter: Sitzung vermittelt, jetzt mit dem Relay verbinden.
+    SessionReady {
+        request_id: String,
+        session_id: String,
+        relay_token: String,
+        peer_name: String,
+        /// Geräteschlüssel des Ziels (Base64) – der Supporter prüft den Handshake damit.
+        peer_public_key: String,
+    },
+    SessionFailed {
+        request_id: String,
+        reason: String,
+    },
 }
 
 /// Bytes, die der Agent bei der Anmeldung signiert.
@@ -207,6 +265,69 @@ mod tests {
 }
 
 // ---------------------------------------------------------------------------
+// Sitzung: Handshake (Klartext, signiert) und danach verschlüsselte Nachrichten.
+// Transport: Relay-WebSocket (WAN) oder TCP im LAN – der Inhalt ist identisch.
+// ---------------------------------------------------------------------------
+
+pub mod session {
+    use super::DeviceId;
+    use serde::{Deserialize, Serialize};
+
+    pub const HANDSHAKE_VERSION: u32 = 1;
+
+    /// Supporter → Host (erste Nachricht)
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct Hello {
+        pub v: u32,
+        /// Ephemerer X25519-Schlüssel, Base64
+        pub eph: String,
+        /// Ed25519-Geräteschlüssel des Supporters, Base64
+        pub key: String,
+        pub id: DeviceId,
+        pub name: String,
+        /// Signatur über [`viewer_transcript`]
+        pub sig: String,
+    }
+
+    /// Host → Supporter
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct HelloAck {
+        pub eph: String,
+        pub key: String,
+        pub id: DeviceId,
+        pub name: String,
+        /// Signatur über [`host_transcript`]
+        pub sig: String,
+    }
+
+    pub fn viewer_transcript(session_id: &str, viewer_eph: &[u8]) -> Vec<u8> {
+        let mut v = format!("lifeline-hs-v1|viewer|{session_id}|").into_bytes();
+        v.extend_from_slice(viewer_eph);
+        v
+    }
+
+    pub fn host_transcript(session_id: &str, viewer_eph: &[u8], host_eph: &[u8]) -> Vec<u8> {
+        let mut v = format!("lifeline-hs-v1|host|{session_id}|").into_bytes();
+        v.extend_from_slice(viewer_eph);
+        v.push(b'|');
+        v.extend_from_slice(host_eph);
+        v
+    }
+
+    /// Verschlüsselte Nachrichten innerhalb der Sitzung.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(tag = "t", rename_all = "snake_case")]
+    pub enum Msg {
+        /// Mit Passwort, oder `None` = Anfrage an den Benutzer
+        Auth { password: Option<String> },
+        AuthResult { ok: bool, reason: Option<String>, method: Option<String> },
+        Chat { text: String, ts: u64 },
+        Ping,
+        Bye { reason: String },
+    }
+}
+
+// ---------------------------------------------------------------------------
 // LAN-Modus: direkte Verbindung im lokalen Netz (TCP, zeilenweises JSON)
 // ---------------------------------------------------------------------------
 
@@ -225,6 +346,9 @@ pub fn local_device_id(public_key: &[u8; 32]) -> DeviceId {
 pub enum LanRequest {
     /// Wer bist du? (für Geräteerkennung und Prüfung vor einer Session)
     Hello { protocol_version: u32 },
+    /// Danach folgt auf derselben TCP-Verbindung der Sitzungs-Handshake
+    /// (Frames mit 4-Byte-Längenpräfix).
+    Session { protocol_version: u32 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +384,66 @@ pub mod local {
         RotatePassword,
         /// Konfiguration neu einlesen (nach Änderungen per Kommandozeile)
         Reload,
+        /// Eigenen Anzeigenamen für Sitzungen festlegen
+        SetSupportName { name: String },
+        /// Full-Client: Verbindung aufbauen (mit Passwort) oder Anfrage senden (ohne)
+        Connect { target: String, password: Option<String> },
+        /// Sitzungsstatus + neue Chatzeilen ab `since`
+        SessionPoll { session_id: String, since: u64 },
+        SessionSend { session_id: String, text: String },
+        SessionClose { session_id: String },
+        /// Host: Anfrage zulassen oder ablehnen
+        Approve { session_id: String, accept: bool },
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SessionRole {
+        Viewer,
+        Host,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SessionState {
+        Connecting,
+        Authenticating,
+        WaitingApproval,
+        Connected,
+        Closed,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct SessionInfo {
+        pub id: String,
+        pub role: SessionRole,
+        pub peer_id: Option<DeviceId>,
+        pub peer_name: String,
+        pub state: SessionState,
+        /// Grund bei Ende/Ablehnung
+        pub reason: Option<String>,
+        /// rotating | fixed | approved
+        pub method: Option<String>,
+        /// wan | lan
+        pub via: String,
+        pub started_at: u64,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct ChatLine {
+        pub seq: u64,
+        pub from_me: bool,
+        pub text: String,
+        pub ts: u64,
+    }
+
+    /// Offene Anfrage, die der Benutzer am Host beantworten muss.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct PendingApproval {
+        pub session_id: String,
+        pub peer_name: String,
+        pub peer_id: Option<DeviceId>,
+        pub expires_in: u64,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +480,12 @@ pub mod local {
         pub config_dir: String,
         /// Pfad zur Kommandozeile, über die die App Admin-Aktionen ausführt.
         pub cli_path: String,
+        #[serde(default)]
+        pub support_name: String,
+        #[serde(default)]
+        pub sessions: Vec<SessionInfo>,
+        #[serde(default)]
+        pub pending: Option<PendingApproval>,
     }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -305,6 +495,10 @@ pub mod local {
         pub error: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub status: Option<Status>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub session: Option<SessionInfo>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub chat: Vec<ChatLine>,
     }
 
     pub const SOCKET_NAME: &str = "agent.sock";

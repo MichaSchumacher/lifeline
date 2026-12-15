@@ -20,7 +20,7 @@ use dashmap::DashMap;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use lifeline_protocol::{
     auth_payload, AgentMessage, ClientKind, DeviceId, DeviceInfo, EnrollRequest, EnrollResponse,
-    ServerMessage, PROTOCOL_VERSION,
+    ServerMessage, SessionEventKind, SessionKind, PROTOCOL_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
@@ -66,7 +66,6 @@ impl Hub {
             .is_some()
     }
 
-    #[allow(dead_code)] // wird ab Phase 3 (Sessions) genutzt
     pub fn send(&self, device_id: i32, msg: ServerMessage) -> bool {
         self.conns
             .get(&device_id)
@@ -327,6 +326,24 @@ async fn handle_socket(st: AppState, socket: WebSocket, ip: String) -> anyhow::R
                                         .await?;
                                 }
                                 Ok(AgentMessage::Auth { .. }) => {}
+                                Ok(AgentMessage::SessionRequest { request_id, target, kind, requester_name }) => {
+                                    let reply = broker_session(
+                                        &st, device_uuid, device_id, client_kind,
+                                        &request_id, target, kind, &requester_name,
+                                    ).await;
+                                    sink.send(encode(&reply)).await?;
+                                }
+                                Ok(AgentMessage::SessionEvent { session_id, event, method, peer_name }) => {
+                                    let action = match event {
+                                        SessionEventKind::Started => "session_started",
+                                        SessionEventKind::Rejected => "session_rejected",
+                                        SessionEventKind::Ended => "session_ended",
+                                    };
+                                    audit::log(&st.db, None, Some(device_uuid), action, json!({
+                                        "session": &session_id[..session_id.len().min(8)],
+                                        "supporter": peer_name, "method": method,
+                                    })).await;
+                                }
                                 Err(e) => tracing::warn!("Ungültige Nachricht von {device_id}: {e}"),
                             }
                         }
@@ -392,4 +409,88 @@ async fn verify_device(
     vk.verify(&auth_payload(nonce, device_id), &sig)
         .map_err(|_| "Signatur ungültig".to_string())?;
     Ok((id, ClientKind::parse(&kind).unwrap_or(ClientKind::Host)))
+}
+
+// ---------------------------------------------------------------------------
+// Sitzungsvermittlung
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+async fn broker_session(
+    st: &AppState,
+    requester_uuid: Uuid,
+    requester_id: DeviceId,
+    requester_kind: ClientKind,
+    request_id: &str,
+    target: DeviceId,
+    kind: SessionKind,
+    requester_name: &str,
+) -> ServerMessage {
+    let fail = |reason: &str| ServerMessage::SessionFailed {
+        request_id: request_id.to_string(),
+        reason: reason.to_string(),
+    };
+    if requester_kind != ClientKind::Full {
+        return fail("Nur Full-Clients können Support geben");
+    }
+    if target == requester_id {
+        return fail("Das ist die eigene ID");
+    }
+    let row: Option<(Vec<u8>, String, Option<String>)> = match sqlx::query_as(
+        "SELECT public_key, hostname, name FROM devices WHERE device_id = $1",
+    )
+    .bind(target.0 as i32)
+    .fetch_optional(&st.db)
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => return fail("Interner Fehler"),
+    };
+    let Some((target_key, hostname, alias)) = row else {
+        return fail("Unbekannte ID");
+    };
+    let requester_key: Vec<u8> =
+        match sqlx::query_scalar("SELECT public_key FROM devices WHERE id = $1")
+            .bind(requester_uuid)
+            .fetch_one(&st.db)
+            .await
+        {
+            Ok(k) => k,
+            Err(_) => return fail("Interner Fehler"),
+        };
+
+    let session_id = auth::random_token(16);
+    let viewer_token = auth::random_token(24);
+    let host_token = auth::random_token(24);
+    st.relay.create(&session_id, &viewer_token, &host_token);
+
+    let name = requester_name.trim();
+    let name = if name.is_empty() { "Supporter" } else { name };
+    let offered = st.hub.send(
+        target.0 as i32,
+        ServerMessage::SessionOffer {
+            session_id: session_id.clone(),
+            relay_token: host_token,
+            kind,
+            peer_id: requester_id,
+            peer_name: name.chars().take(80).collect(),
+            peer_public_key: B64.encode(&requester_key),
+        },
+    );
+    if !offered {
+        return fail("Gerät ist nicht online");
+    }
+
+    let display = alias.unwrap_or(hostname);
+    audit::log(&st.db, None, Some(requester_uuid), "session_requested", json!({
+        "target": display, "target_id": target.0, "kind": kind, "supporter": name,
+    })).await;
+
+    ServerMessage::SessionReady {
+        request_id: request_id.to_string(),
+        session_id,
+        relay_token: viewer_token,
+        peer_name: display,
+        peer_public_key: B64.encode(&target_key),
+    }
 }

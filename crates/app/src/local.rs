@@ -33,6 +33,24 @@ where
     serde_json::from_str(&resp).map_err(|e| e.to_string())
 }
 
+/// Rohantwort des Dienstes (für Sitzungsbefehle)
+pub async fn call(req: Request) -> Result<lifeline_protocol::local::Response, String> {
+    #[cfg(unix)]
+    let stream = tokio::net::UnixStream::connect(socket_path())
+        .await
+        .map_err(|_| "service_unavailable".to_string())?;
+    #[cfg(windows)]
+    let stream = tokio::net::windows::named_pipe::ClientOptions::new()
+        .open(lifeline_protocol::local::PIPE_NAME)
+        .map_err(|_| "service_unavailable".to_string())?;
+    let resp = exchange(stream, &req).await?;
+    if resp.ok {
+        Ok(resp)
+    } else {
+        Err(resp.error.unwrap_or_else(|| "Fehler".into()))
+    }
+}
+
 pub async fn request(req: Request) -> Result<Status, String> {
     #[cfg(unix)]
     let stream = tokio::net::UnixStream::connect(socket_path())

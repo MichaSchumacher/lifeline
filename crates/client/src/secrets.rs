@@ -103,9 +103,7 @@ impl Secrets {
         self.fixed_set_at = None;
     }
 
-    /// Prüft eine Eingabe gegen beide Passwörter (wird ab Phase 4 beim
-    /// Session-Aufbau genutzt).
-    #[allow(dead_code)]
+    /// Prüft eine Eingabe gegen beide Passwörter (beim Sitzungsaufbau).
     pub fn verify(&self, input: &str) -> Option<PasswordKind> {
         if constant_time_eq(input.as_bytes(), self.rotating.as_bytes()) {
             return Some(PasswordKind::Rotating);
@@ -119,7 +117,6 @@ impl Secrets {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasswordKind {
     Rotating,

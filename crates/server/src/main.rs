@@ -3,6 +3,7 @@ mod api;
 mod audit;
 mod auth;
 mod error;
+mod relay;
 mod state;
 mod web;
 

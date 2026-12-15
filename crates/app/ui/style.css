@@ -72,6 +72,25 @@ form .btns .primary { width: auto; margin: 0; }
 .switch input:checked + span { background: rgba(53,224,168,.25); border-color: var(--accent); }
 .switch input:checked + span::before { transform: translateX(18px); background: var(--accent); }
 
+.btns.two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.btns.two button { width: 100%; margin: 0; }
+.session-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.session.connected { border-color: var(--accent); }
+.chat { margin-top: 10px; max-height: 220px; min-height: 60px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+  padding: 8px; background: var(--bg); border-radius: var(--radius); -webkit-user-select: text; user-select: text; }
+.chat:empty::before { content: "Noch keine Nachrichten"; color: var(--muted); font-size: 12px; }
+.msg { max-width: 85%; padding: 6px 10px; border-radius: 12px; background: var(--card2); font-size: 13px; line-height: 1.35;
+  white-space: pre-wrap; word-wrap: break-word; }
+.msg.me { align-self: flex-end; background: rgba(53,224,168,.18); }
+.msg time { display: block; font-size: 10px; color: var(--muted); margin-top: 2px; }
+.chat-form { display: flex; gap: 6px; margin-top: 8px; }
+.chat-form input { margin: 0; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(4,12,24,.78); display: grid; place-items: center; z-index: 20; padding: 18px; }
+.modal { background: var(--card); border: 1px solid var(--accent); border-radius: 16px; padding: 20px; text-align: center; width: 100%; }
+.modal img { border-radius: 10px; }
+.modal h2 { font-size: 16px; margin: 12px 0 4px; }
+.countdown { height: 4px; background: var(--card2); border-radius: 99px; overflow: hidden; margin: 14px 0 6px; }
+.countdown div { height: 100%; background: var(--accent); transition: width 1s linear; }
 footer { padding: 8px 18px 14px; text-align: center; }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--accent); color: var(--accent-text);
   padding: 7px 14px; border-radius: 99px; font-weight: 600; font-size: 13px; }

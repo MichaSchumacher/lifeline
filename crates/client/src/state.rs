@@ -9,9 +9,15 @@ use lifeline_protocol::{
     local::{Connection, Status},
     ClientKind,
 };
-use tokio::sync::Notify;
+use lifeline_protocol::AgentMessage;
+use tokio::sync::{mpsc, Notify};
 
-use crate::{config::AgentConfig, secrets::Secrets, sysinfo_collect};
+use crate::{
+    config::AgentConfig,
+    secrets::{PasswordKind, Secrets},
+    session::Sessions,
+    sysinfo_collect,
+};
 
 struct Inner {
     cfg: AgentConfig,
@@ -28,6 +34,10 @@ pub struct AgentState {
     pub restart: Notify,
     /// Weckt den LAN-Listener (LAN an/aus, Port geändert).
     pub lan_changed: Notify,
+    /// Laufende und kürzlich beendete Sitzungen
+    pub sessions: Sessions,
+    /// Sendekanal der aktiven Server-Verbindung (None = offline)
+    wan_tx: std::sync::Mutex<Option<mpsc::UnboundedSender<AgentMessage>>>,
 }
 
 impl AgentState {
@@ -50,6 +60,8 @@ impl AgentState {
             }),
             restart: Notify::new(),
             lan_changed: Notify::new(),
+            sessions: Sessions::default(),
+            wan_tx: std::sync::Mutex::new(None),
         }))
     }
 
@@ -67,6 +79,38 @@ impl AgentState {
 
     pub fn set_server_kind(&self, kind: ClientKind) {
         self.inner.write().expect("lock").server_kind = Some(kind);
+    }
+
+    pub fn set_wan_tx(&self, tx: Option<mpsc::UnboundedSender<AgentMessage>>) {
+        *self.wan_tx.lock().expect("lock") = tx;
+    }
+
+    /// Nachricht an den Server schicken (false = gerade keine Verbindung)
+    pub fn wan_send(&self, msg: AgentMessage) -> bool {
+        self.wan_tx
+            .lock()
+            .expect("lock")
+            .as_ref()
+            .map(|tx| tx.send(msg).is_ok())
+            .unwrap_or(false)
+    }
+
+    pub fn verify_password(&self, input: &str) -> Option<PasswordKind> {
+        self.inner.read().expect("lock").secrets.verify(input)
+    }
+
+    pub fn support_name(&self) -> String {
+        self.config()
+            .support_name
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| sysinfo::System::host_name().unwrap_or_else(|| "Supporter".into()))
+    }
+
+    pub fn set_support_name(&self, name: &str) -> anyhow::Result<()> {
+        let name: String = name.trim().chars().take(60).collect();
+        let mut g = self.inner.write().expect("lock");
+        g.cfg.support_name = if name.is_empty() { None } else { Some(name) };
+        g.cfg.save(&self.dir)
     }
 
     pub fn rotate_password(&self) -> anyhow::Result<()> {
@@ -113,6 +157,15 @@ impl AgentState {
         }
     }
 
+    /// Vollständiger Status inkl. Sitzungen (für die App)
+    pub fn full_status(&self) -> Status {
+        let mut st = self.status();
+        st.support_name = self.support_name();
+        st.sessions = self.sessions.list();
+        st.pending = self.sessions.pending();
+        st
+    }
+
     pub fn status(&self) -> Status {
         let (id, id_is_local) = self.identity();
         let g = self.inner.read().expect("lock");
@@ -140,6 +193,9 @@ impl AgentState {
             cli_path: std::env::current_exe()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
+            support_name: String::new(),
+            sessions: Vec::new(),
+            pending: None,
         }
     }
 }

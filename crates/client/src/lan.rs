@@ -107,6 +107,20 @@ async fn handle(state: Arc<AgentState>, stream: TcpStream, addr: SocketAddr) {
     };
     let reply = match serde_json::from_str::<LanRequest>(&line) {
         Ok(LanRequest::Hello { .. }) => serde_json::to_string(&hello(&state)),
+        Ok(LanRequest::Session { .. }) => {
+            // Nur annehmen, wenn keine ungelesenen Bytes im Puffer stecken
+            let buffered = lines.get_ref().buffer().len();
+            let read = lines.into_inner().into_inner().into_inner();
+            if buffered > 0 {
+                return;
+            }
+            if write.write_all(b"{\"ok\":true}\n").await.is_err() {
+                return;
+            }
+            tracing::info!("LAN-Sitzungsanfrage von {addr}");
+            crate::session::host_from_lan(state, read, write);
+            return;
+        }
         Err(_) => return,
     };
     if let Ok(mut out) = reply {

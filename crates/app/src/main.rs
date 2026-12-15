@@ -25,6 +25,45 @@ async fn status() -> Result<Status, String> {
     local::request(Request::Status).await
 }
 
+#[derive(serde::Serialize)]
+struct SessionView {
+    session: Option<lifeline_protocol::local::SessionInfo>,
+    chat: Vec<lifeline_protocol::local::ChatLine>,
+}
+
+#[tauri::command]
+async fn connect(target: String, password: Option<String>) -> Result<SessionView, String> {
+    let r = local::call(Request::Connect { target, password }).await?;
+    Ok(SessionView { session: r.session, chat: r.chat })
+}
+
+#[tauri::command]
+async fn session_poll(session_id: String, since: u64) -> Result<SessionView, String> {
+    let r = local::call(Request::SessionPoll { session_id, since }).await?;
+    Ok(SessionView { session: r.session, chat: r.chat })
+}
+
+#[tauri::command]
+async fn session_send(session_id: String, text: String) -> Result<(), String> {
+    local::call(Request::SessionSend { session_id, text }).await.map(|_| ())
+}
+
+#[tauri::command]
+async fn session_close(session_id: String) -> Result<(), String> {
+    local::call(Request::SessionClose { session_id }).await.map(|_| ())
+}
+
+#[tauri::command]
+async fn approve(session_id: String, accept: bool) -> Result<Status, String> {
+    local::call(Request::Approve { session_id, accept }).await?;
+    local::request(Request::Status).await
+}
+
+#[tauri::command]
+async fn set_support_name(name: String) -> Result<Status, String> {
+    local::request(Request::SetSupportName { name }).await
+}
+
 #[tauri::command]
 async fn rotate_password() -> Result<Status, String> {
     local::request(Request::RotatePassword).await
@@ -199,6 +238,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_autostart,
             set_autostart,
+            connect,
+            session_poll,
+            session_send,
+            session_close,
+            approve,
+            set_support_name,
             status,
             rotate_password,
             set_lan,
@@ -247,9 +292,38 @@ fn main() {
             // Menüleisten-Einträge regelmäßig aktualisieren
             let id_item_c = id_item.clone();
             let state_item_c = state_item.clone();
+            let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                let mut shown_request: Option<String> = None;
+                let mut tick: u32 = 0;
                 loop {
-                    let (id_text, state_text) = match local::request(Request::Status).await {
+                    let status = local::request(Request::Status).await;
+                    // Neue Verbindungsanfrage → Fenster sofort zeigen
+                    if let Ok(st) = &status {
+                        match &st.pending {
+                            Some(p) if shown_request.as_deref() != Some(p.session_id.as_str()) => {
+                                shown_request = Some(p.session_id.clone());
+                                show_main(&app_handle);
+                                if let Some(w) = app_handle.get_webview_window("main") {
+                                    let _ = w.set_always_on_top(true);
+                                    let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+                                }
+                            }
+                            None if shown_request.is_some() => {
+                                shown_request = None;
+                                if let Some(w) = app_handle.get_webview_window("main") {
+                                    let _ = w.set_always_on_top(false);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    tick += 1;
+                    if tick % 5 != 1 {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                    let (id_text, state_text) = match status {
                         Ok(st) => (
                             format!("ID: {}", st.device_id.map(|i| i.to_string()).unwrap_or_else(|| "nicht registriert".into())),
                             match st.connection {
@@ -266,7 +340,7 @@ fn main() {
                     let _ = id_item_c.set_text(&id_text);
                     let _ = state_item_c.set_text(&state_text);
                     let _ = tray.set_tooltip(Some(format!("Lifeline – {id_text}")));
-                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
             });
 

@@ -5,6 +5,7 @@ mod ipc;
 mod lan;
 mod secrets;
 mod service;
+mod session;
 mod state;
 mod sysinfo_collect;
 mod wan;
@@ -55,6 +56,17 @@ enum Command {
     Password {
         #[command(subcommand)]
         action: PasswordCmd,
+    },
+    /// Mit einem anderen Gerät verbinden (Full-Client, über den laufenden Dienst)
+    Connect {
+        /// 9-stellige ID des Zielgeräts
+        target: String,
+        /// Passwort; ohne = Anfrage, die am Ziel bestätigt werden muss
+        #[arg(long)]
+        password: Option<String>,
+        /// Diese Chatnachricht senden und danach beenden (zum Testen)
+        #[arg(long)]
+        message: Option<String>,
     },
     /// Lifeline-Geräte im lokalen Netz suchen (mDNS/Bonjour)
     Discover {
@@ -171,6 +183,7 @@ async fn async_main(command: Command, dir: PathBuf) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Password { action } => password(&dir, action).await,
+        Command::Connect { target, password, message } => cli_connect(&dir, target, password, message).await,
         Command::Discover { seconds } => {
             println!("Suche {seconds} s nach Lifeline-Geräten im LAN …");
             let found = lan::discover(seconds).await?;
@@ -194,6 +207,47 @@ async fn async_main(command: Command, dir: PathBuf) -> anyhow::Result<()> {
         },
         Command::ServiceRun => unreachable!(),
     }
+}
+
+async fn cli_connect(dir: &Path, target: String, password: Option<String>, mut message: Option<String>) -> anyhow::Result<()> {
+    use lifeline_protocol::local::{Request, SessionState};
+    let resp = ipc::request(dir, &Request::Connect { target, password })
+        .await
+        .context("Lifeline-Dienst läuft nicht")?;
+    if !resp.ok {
+        anyhow::bail!("{}", resp.error.unwrap_or_default());
+    }
+    let id = resp.session.context("Keine Sitzung")?.id;
+    let mut last = None;
+    let mut since = 0;
+    for _ in 0..120 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let r = ipc::request(dir, &Request::SessionPoll { session_id: id.clone(), since }).await?;
+        let Some(s) = r.session else { anyhow::bail!("Sitzung verschwunden") };
+        for c in r.chat {
+            since = since.max(c.seq);
+            println!("{} {}", if c.from_me { "Ich:" } else { "Gegenüber:" }, c.text);
+        }
+        if last != Some(s.state) {
+            println!("Status: {:?}{}", s.state, s.reason.as_deref().map(|r| format!(" – {r}")).unwrap_or_default());
+            last = Some(s.state);
+        }
+        match s.state {
+            SessionState::Connected => {
+                println!("Verbunden mit {} über {} ({})", s.peer_name, s.via.to_uppercase(), s.method.unwrap_or_default());
+                if let Some(text) = message.take() {
+                    ipc::request(dir, &Request::SessionSend { session_id: id.clone(), text }).await?;
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    ipc::request(dir, &Request::SessionClose { session_id: id.clone() }).await?;
+                    println!("Nachricht gesendet, Sitzung beendet.");
+                    return Ok(());
+                }
+            }
+            SessionState::Closed => anyhow::bail!("Sitzung beendet: {}", s.reason.unwrap_or_default()),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 async fn password(dir: &Path, action: PasswordCmd) -> anyhow::Result<()> {

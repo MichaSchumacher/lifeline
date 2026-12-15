@@ -59,7 +59,9 @@ pub async fn run_forever(state: Arc<AgentState>) -> anyhow::Result<()> {
 
         state.set_connection(Connection::Connecting, None);
         let started = Instant::now();
-        match connect_once(&state, &server).await {
+        let result = connect_once(&state, &server).await;
+        state.set_wan_tx(None);
+        match result {
             Ok(Outcome::Disconnected) => {
                 tracing::warn!("Verbindung zum Server getrennt");
                 state.set_connection(Connection::Offline, Some("Verbindung getrennt".into()));
@@ -89,7 +91,7 @@ fn encode(msg: &AgentMessage) -> Message {
     Message::Text(serde_json::to_string(msg).unwrap_or_default().into())
 }
 
-async fn connect_once(state: &AgentState, server: &str) -> anyhow::Result<Outcome> {
+async fn connect_once(state: &Arc<AgentState>, server: &str) -> anyhow::Result<Outcome> {
     let cfg = state.config();
     let device_id = cfg.device_id.context("Keine Geräte-ID")?;
     let key = cfg.signing_key()?;
@@ -102,6 +104,7 @@ async fn connect_once(state: &AgentState, server: &str) -> anyhow::Result<Outcom
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     let mut last_rx = Instant::now();
     let mut authed = false;
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<AgentMessage>();
 
     loop {
         tokio::select! {
@@ -117,6 +120,12 @@ async fn connect_once(state: &AgentState, server: &str) -> anyhow::Result<Outcom
                     Ok(m) => m,
                     Err(e) => { tracing::warn!("Unbekannte Server-Nachricht: {e}"); continue; }
                 };
+                // Antworten auf eigene Sitzungsanfragen an die Sitzungsverwaltung geben
+                if let ServerMessage::SessionReady { request_id, .. } | ServerMessage::SessionFailed { request_id, .. } = &msg {
+                    let rid = request_id.clone();
+                    state.sessions.deliver(&rid, msg.clone());
+                    continue;
+                }
                 match msg {
                     ServerMessage::Challenge { nonce } => {
                         let sig = key.sign(&auth_payload(&nonce, device_id));
@@ -128,6 +137,7 @@ async fn connect_once(state: &AgentState, server: &str) -> anyhow::Result<Outcom
                     }
                     ServerMessage::AuthOk { client_kind, .. } => {
                         authed = true;
+                        state.set_wan_tx(Some(out_tx.clone()));
                         state.set_server_kind(client_kind);
                         state.set_connection(Connection::Online, None);
                         tracing::info!("Mit Server verbunden (Typ: {})", client_kind.as_str());
@@ -141,7 +151,14 @@ async fn connect_once(state: &AgentState, server: &str) -> anyhow::Result<Outcom
                         sink.send(encode(&AgentMessage::Pong { nonce })).await?;
                     }
                     ServerMessage::Revoked => return Ok(Outcome::Revoked("Gerät wurde in der Verwaltung entfernt".into())),
+                    offer @ ServerMessage::SessionOffer { .. } => {
+                        crate::session::host_from_offer(state.clone(), offer);
+                    }
+                    ServerMessage::SessionReady { .. } | ServerMessage::SessionFailed { .. } => {}
                 }
+            }
+            Some(out) = out_rx.recv() => {
+                sink.send(encode(&out)).await?;
             }
             _ = heartbeat.tick() => {
                 if last_rx.elapsed() > IDLE_TIMEOUT {

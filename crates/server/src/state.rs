@@ -3,7 +3,7 @@ use std::{net::SocketAddr, sync::Arc};
 use axum::http::HeaderMap;
 use sqlx::PgPool;
 
-use crate::{agent::Hub, auth::LoginLimiter};
+use crate::{agent::Hub, auth::LoginLimiter, relay::Relay};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -54,6 +54,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub hub: Arc<Hub>,
     pub login_limiter: Arc<LoginLimiter>,
+    pub relay: Arc<Relay>,
 }
 
 impl AppState {
@@ -63,6 +64,7 @@ impl AppState {
             config: Arc::new(config),
             hub: Arc::new(Hub::default()),
             login_limiter: Arc::new(LoginLimiter::default()),
+            relay: Arc::new(Relay::default()),
         }
     }
 

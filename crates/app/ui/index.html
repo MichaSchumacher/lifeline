@@ -29,6 +29,36 @@
       </form>
     </section>
 
+    <!-- Laufende Sitzung (Supporter oder Host) -->
+    <section id="session-card" class="card session hidden">
+      <div class="session-head">
+        <div>
+          <div class="label" id="session-role">Sitzung</div>
+          <strong id="session-peer">–</strong>
+          <div class="muted small-text" id="session-state"></div>
+        </div>
+        <button class="danger small" id="session-close">Beenden</button>
+      </div>
+      <div id="chat" class="chat"></div>
+      <form id="chat-form" class="chat-form">
+        <input name="text" placeholder="Nachricht …" autocomplete="off">
+        <button type="submit" class="primary small">Senden</button>
+      </form>
+    </section>
+
+    <!-- Full-Client: mit anderem Gerät verbinden -->
+    <section id="connect-card" class="card hidden">
+      <h2>Fernsteuern</h2>
+      <form id="connect-form">
+        <label>Partner-ID<input name="target" inputmode="numeric" placeholder="123 456 789" autocomplete="off" required></label>
+        <label>Passwort <span class="muted">(leer lassen für eine Anfrage)</span><input name="password" type="password" autocomplete="off"></label>
+        <div class="btns two">
+          <button type="submit" class="primary" data-mode="password">Verbinden</button>
+          <button type="submit" class="ghost" data-mode="request">Anfrage senden</button>
+        </div>
+      </form>
+    </section>
+
     <section class="card id-card">
       <div class="label">Deine ID</div>
       <div class="big mono" id="device-id">–</div>
@@ -55,6 +85,12 @@
           <div class="muted small-text" id="lan-info">Direkte Verbindungen im lokalen Netz</div>
         </div>
         <label class="switch"><input type="checkbox" id="lan-toggle"><span></span></label>
+      </div>
+
+      <div class="row column">
+        <strong>Dein Name</strong>
+        <div class="muted small-text">Wird beim Verbinden angezeigt („… möchte sich verbinden“)</div>
+        <input id="support-name" maxlength="60" placeholder="z. B. Micha Schumacher">
       </div>
 
       <div class="row">
@@ -96,6 +132,22 @@
   </main>
 
   <footer class="muted small-text" id="footer"></footer>
+
+  <!-- Host: Anfrage zulassen / ablehnen -->
+  <div id="approval" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="approval-title">
+    <div class="modal">
+      <img src="logo.svg" alt="" width="44" height="44">
+      <h2 id="approval-title"><span id="approval-name"></span> möchte sich mit diesem Computer verbinden</h2>
+      <p class="muted small-text" id="approval-id"></p>
+      <p class="muted small-text">Nur zulassen, wenn du diese Person kennst und Hilfe angefordert hast.</p>
+      <div class="countdown"><div id="approval-bar"></div></div>
+      <div class="btns two">
+        <button class="ghost" id="approval-deny">Ablehnen</button>
+        <button class="primary" id="approval-allow">Zulassen</button>
+      </div>
+      <p class="muted small-text" id="approval-left"></p>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

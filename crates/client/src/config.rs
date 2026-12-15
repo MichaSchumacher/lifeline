@@ -38,6 +38,9 @@ pub struct AgentConfig {
     pub signing_key: String,
     #[serde(default)]
     pub lan: LanConfig,
+    /// Anzeigename als Supporter („Micha Schumacher möchte sich verbinden“)
+    #[serde(default)]
+    pub support_name: Option<String>,
 }
 
 impl AgentConfig {
@@ -49,6 +52,7 @@ impl AgentConfig {
             client_kind: None,
             signing_key: B64.encode(key.to_bytes()),
             lan: LanConfig::default(),
+            support_name: None,
         }
     }
 
