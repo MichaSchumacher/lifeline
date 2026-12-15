@@ -12,6 +12,9 @@ fail() { echo; echo "FEHLER: $*"; echo "failed: $*" > .localtest/status; exit 1;
 
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 BASE=http://localhost:8080
+# Adresse, unter der andere Geräte im LAN (z. B. ein Windows-PC) den Testserver erreichen
+LANIP=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null)
+PUBLIC="http://${LANIP:-localhost}:8080"
 ADMIN_PW=admin-test-123
 JAR=.localtest/cookies
 
@@ -56,7 +59,7 @@ sleep 1
 # --- Server -----------------------------------------------------------------
 echo "== Server starten =="
 LL_DATABASE_URL=postgres://lifeline:dev@localhost:55432/lifeline \
-LL_ADMIN_PASSWORD=$ADMIN_PW LL_PUBLIC_URL=$BASE RUST_LOG=info,sqlx=warn \
+LL_ADMIN_PASSWORD=$ADMIN_PW LL_PUBLIC_URL=$PUBLIC RUST_LOG=info,sqlx=warn \
   nohup target/debug/lifeline-server > .localtest/server.log 2>&1 &
 echo $! > .localtest/server.pid
 
@@ -117,6 +120,7 @@ echo
 echo "=============================================="
 echo " Test erfolgreich!"
 echo " Web-UI:  $BASE   (admin / $ADMIN_PW)"
+echo " Für andere Geräte im LAN: $PUBLIC"
 echo " Server, Agent und App laufen weiter im Hintergrund."
 echo " Beenden: scripts/stop-local.command"
 echo "=============================================="
