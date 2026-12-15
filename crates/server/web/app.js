@@ -33,6 +33,42 @@ function ago(s) {
   return `vor ${Math.round(sec / 86400)} Tagen`;
 }
 
+const ICON_CLIPBOARD = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>';
+const ICON_CHECK = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Fallback (z. B. http ohne sicheren Kontext)
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+}
+
+/** Kasten mit Text und Kopier-Button */
+function copyBox(text) {
+  return `<div class="copy-box"><div class="secret mono">${esc(text)}</div>
+    <button type="button" class="copy-btn" data-copy="${esc(text)}" title="Kopieren" aria-label="Kopieren">${ICON_CLIPBOARD}</button></div>`;
+}
+
+function wireCopyButtons(root) {
+  for (const b of root.querySelectorAll("[data-copy]")) {
+    b.onclick = async () => {
+      await copyText(b.dataset.copy);
+      b.innerHTML = ICON_CHECK;
+      b.classList.add("copied");
+      setTimeout(() => { b.innerHTML = ICON_CLIPBOARD; b.classList.remove("copied"); }, 1500);
+    };
+  }
+}
+
 function dialog(html, onSubmit) {
   const bd = $("#dialog-backdrop");
   const dlg = $("#dialog");
@@ -267,10 +303,12 @@ async function renderTokens(view) {
       });
       dlg.innerHTML = `<h2>Token erstellt</h2>
         <p>Der Token wird nur jetzt angezeigt:</p>
-        <div class="secret mono">${esc(res.token)}</div>
+        ${copyBox(res.token)}
         <p>Auf dem Gerät ausführen:</p>
-        <div class="secret mono">lifeline enroll --server ${esc(res.server_url)} --token ${esc(res.token)}</div>
+        ${copyBox(`sudo lifeline enroll --server ${res.server_url} --token ${res.token}`)}
+        <p class="muted">Oder in der Lifeline-App unter „Mit Server verbinden“ Server und Token eintragen.</p>
         <div class="buttons"><button type="button" data-close>Fertig</button></div>`;
+      wireCopyButtons(dlg);
       $("[data-close]", dlg).onclick = () => { $("#dialog-backdrop").classList.add("hidden"); render(); };
       return true;
     });
@@ -520,10 +558,11 @@ async function renderAccount(view) {
     const s = await api("POST", "/auth/totp/setup");
     dialog(`<h2>2FA einrichten</h2>
       <p>Diesen Schlüssel in deiner Authenticator-App (z. B. Bitwarden, Aegis, Google Authenticator) hinzufügen:</p>
-      <div class="secret mono">${esc(s.secret)}</div>
+      ${copyBox(s.secret)}
       <p class="muted">Oder als Link: <span class="mono">${esc(s.otpauth_uri)}</span></p>
       <label>Code aus der App zur Bestätigung<input name="code" inputmode="numeric" required></label>`,
       (fd) => api("POST", "/auth/totp/enable", { code: fd.get("code") }));
+    wireCopyButtons($("#dialog"));
   };
 }
 

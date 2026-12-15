@@ -59,3 +59,9 @@ tr:last-child td { border-bottom: 0; }
 .brand img { border-radius: 7px; }
 .tagline { margin: 2px 0 0; color: var(--accent); font-size: 12px; letter-spacing: .18em; text-transform: uppercase; font-weight: 600; }
 .warn-row td:nth-child(3) { color: var(--danger); }
+.copy-box { display: flex; gap: 8px; align-items: stretch; margin: 6px 0 12px; }
+.copy-box .secret { flex: 1; margin: 0; }
+.copy-btn { flex-shrink: 0; width: 40px; padding: 0; display: grid; place-items: center; background: var(--bg);
+  color: var(--muted); border: 1px solid var(--border); }
+.copy-btn:hover { color: var(--accent); border-color: var(--accent); }
+.copy-btn.copied { color: var(--accent); border-color: var(--accent); }
