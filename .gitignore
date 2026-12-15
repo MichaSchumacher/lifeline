@@ -4,3 +4,4 @@ deploy/.env
 .DS_Store
 .localtest/
 dist/
+crates/app/binaries/

@@ -42,6 +42,27 @@
     ],
     "macOS": {
       "minimumSystemVersion": "11.0"
+    },
+    "externalBin": [
+      "binaries/lifeline-agent"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "windows/hooks.nsh",
+        "displayLanguageSelector": false,
+        "languages": [
+          "German",
+          "English"
+        ]
+      }
+    },
+    "linux": {
+      "deb": {
+        "postInstallScript": "linux/postinst.sh",
+        "preRemoveScript": "linux/prerm.sh",
+        "section": "net"
+      }
     }
   }
 }

@@ -47,8 +47,14 @@ docker compose -f deploy/docker-compose.dev.yml up -d --wait || fail "Datenbank 
 
 # --- Build ------------------------------------------------------------------
 echo "== Build (beim ersten Mal einige Minuten) =="
-cargo build -p lifeline-server -p lifeline-client -p lifeline-app 2>&1 | tee .localtest/build.log
+cargo build -p lifeline-server -p lifeline-client 2>&1 | tee .localtest/build.log
 [ "${PIPESTATUS[0]}" -eq 0 ] || fail "Build fehlgeschlagen – siehe .localtest/build.log"
+# Agent als Sidecar in die App einbetten (wie im Installer)
+TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+mkdir -p crates/app/binaries
+cp target/debug/lifeline "crates/app/binaries/lifeline-agent-$TRIPLE"
+cargo build -p lifeline-app 2>&1 | tee -a .localtest/build.log
+[ "${PIPESTATUS[0]}" -eq 0 ] || fail "Build der App fehlgeschlagen – siehe .localtest/build.log"
 
 # --- Alte Testprozesse beenden ----------------------------------------------
 [ -f .localtest/server.pid ] && kill "$(cat .localtest/server.pid)" 2>/dev/null

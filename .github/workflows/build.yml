@@ -54,7 +54,7 @@ jobs:
           - name: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            bundles: nsis,msi
+            bundles: nsis
             slug: windows-x64
             ext: .exe
           - name: Linux x64
@@ -106,6 +106,12 @@ jobs:
 
       - name: Agent (CLI + Dienst)
         run: cargo build --release -p lifeline-client --target ${{ matrix.target }}
+
+      - name: Agent in die App einbetten (Sidecar)
+        run: |
+          mkdir -p crates/app/binaries
+          cp "target/${{ matrix.target }}/release/lifeline${{ matrix.ext }}" \
+             "crates/app/binaries/lifeline-agent-${{ matrix.target }}${{ matrix.ext }}"
 
       - name: Lifeline-App
         working-directory: crates/app
@@ -171,6 +177,11 @@ jobs:
       - name: Agent (CLI + Dienst)
         run: cargo build --release -p lifeline-client --target aarch64-apple-darwin
 
+      - name: Agent in die App einbetten (Sidecar)
+        run: |
+          mkdir -p crates/app/binaries
+          cp target/aarch64-apple-darwin/release/lifeline crates/app/binaries/lifeline-agent-aarch64-apple-darwin
+
       - name: Lifeline-App
         working-directory: crates/app
         run: cargo tauri build --target aarch64-apple-darwin --bundles app,dmg
@@ -184,6 +195,19 @@ jobs:
           if [ -d "$T/bundle/macos/Lifeline.app" ]; then
             (cd "$T/bundle/macos" && ditto -c -k --keepParent Lifeline.app "$GITHUB_WORKSPACE/dist/Lifeline-macos-arm64.app.zip")
           fi
+          ls -la dist
+
+      - name: macOS-Installer (.pkg mit Dienst)
+        run: |
+          V="${{ needs.version.outputs.version }}"
+          rm -rf pkgroot && mkdir -p pkgroot/Applications
+          cp -R target/aarch64-apple-darwin/release/bundle/macos/Lifeline.app pkgroot/Applications/
+          pkgbuild --analyze --root pkgroot comp.plist
+          plutil -replace 0.BundleIsRelocatable -bool NO comp.plist
+          pkgbuild --root pkgroot --component-plist comp.plist \
+            --scripts crates/app/macos/pkg-scripts \
+            --identifier de.lifeline.pkg --version "$V" --install-location / \
+            "dist/Lifeline_${V}_macos-arm64.pkg"
           ls -la dist
 
       - uses: actions/upload-artifact@v5
@@ -262,19 +286,19 @@ jobs:
           generate_release_notes: true
           files: dist/*
           body: |
-            ## Downloads
+            ## Installieren – der Hintergrunddienst wird automatisch mit eingerichtet
 
-            | System | App | Agent / Dienst |
+            | System | Installer (empfohlen) | Nur Kommandozeile |
             |---|---|---|
-            | **macOS** (Apple Silicon) | `Lifeline_*_aarch64.dmg` ¹ | `lifeline-macos-arm64` ¹ |
-            | **Windows** x64 | `Lifeline_*_x64-setup.exe` (oder `.msi`) | `lifeline-windows-x64.exe` |
-            | **Linux** x64 | `Lifeline_*_amd64.deb` / `.AppImage` | `lifeline-linux-x64` |
+            | **macOS** (Apple Silicon) | `Lifeline_*_macos-arm64.pkg` ¹ | `lifeline-macos-arm64` |
+            | **Windows** x64 | `Lifeline_*_x64-setup.exe` | `lifeline-windows-x64.exe` |
+            | **Linux** x64 | `Lifeline_*_amd64.deb` (AppImage ohne Dienst) | `lifeline-linux-x64` |
             | **Linux** arm64 (z. B. Raspberry Pi) | `Lifeline_*_arm64.deb` | `lifeline-linux-arm64` |
+
+            Nach der Installation die Lifeline-App öffnen und unter „Mit Server verbinden“ Server-Adresse und Registrierungs-Token eintragen.
 
             **Server:** `ghcr.io/michaschumacher/lifeline-server:${{ needs.version.outputs.version }}` (bzw. `:latest`)
 
-            **Dienst einrichten:** macOS/Linux `sudo ./lifeline-… service install` · Windows (PowerShell als Admin) `.\lifeline-windows-x64.exe service install`
+            macOS: Die Pakete sind noch nicht von Apple signiert → `.pkg` per Rechtsklick → Öffnen. Die App selbst startet danach ohne Warnung.
 
-            ¹ Die Mac-Dateien werden nachgereicht, sobald ein Mac-Build-Rechner bei GitHub frei ist (meist wenige Minuten, manchmal länger).
-
-            macOS: App ist noch nicht signiert → nach dem Installieren einmal `xattr -dr com.apple.quarantine /Applications/Lifeline.app`
+            ¹ Die Mac-Dateien werden nachgereicht, sobald bei GitHub ein Mac-Build-Rechner frei ist.

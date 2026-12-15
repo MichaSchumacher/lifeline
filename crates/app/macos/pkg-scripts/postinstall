@@ -1,0 +1,11 @@
+#!/bin/bash
+# Lifeline: Dienst einrichten und App für den angemeldeten Benutzer starten
+APP="/Applications/Lifeline.app"
+# Die App ist (noch) nicht von Apple signiert – Quarantäne entfernen, damit sie startet
+xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+"$APP/Contents/MacOS/lifeline-agent" service install --no-copy
+USER_NAME=$(stat -f%Su /dev/console)
+if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+  sudo -u "$USER_NAME" open -a "$APP" || true
+fi
+exit 0

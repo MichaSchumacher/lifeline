@@ -47,6 +47,40 @@ fn copy_self(dest: &PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Pfad der Binary, die der Dienst startet: entweder die laufende selbst
+/// (`--no-copy`, so nutzen es die Installer – App-Updates aktualisieren den
+/// Dienst dann automatisch) oder eine Kopie an einem festen Ort.
+fn service_binary(no_copy: bool, default: PathBuf) -> anyhow::Result<PathBuf> {
+    if no_copy {
+        Ok(std::env::current_exe()?)
+    } else {
+        copy_self(&default)?;
+        Ok(default)
+    }
+}
+
+/// `lifeline` als Befehl im Terminal verfügbar machen (macOS/Linux)
+#[cfg(unix)]
+fn link_command(bin: &std::path::Path) {
+    let link = std::path::Path::new("/usr/local/bin/lifeline");
+    if link == bin {
+        return;
+    }
+    let _ = std::fs::create_dir_all("/usr/local/bin");
+    let _ = std::fs::remove_file(link);
+    if std::os::unix::fs::symlink(bin, link).is_ok() {
+        println!("Befehl `lifeline` ist im Terminal verfügbar.");
+    }
+}
+
+#[cfg(unix)]
+fn unlink_command() {
+    let link = std::path::Path::new("/usr/local/bin/lifeline");
+    if std::fs::symlink_metadata(link).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        let _ = std::fs::remove_file(link);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // macOS
 // ---------------------------------------------------------------------------
@@ -57,10 +91,10 @@ const BIN: &str = "/Library/Application Support/Lifeline/bin/lifeline";
 const PLIST: &str = "/Library/LaunchDaemons/de.lifeline.agent.plist";
 
 #[cfg(target_os = "macos")]
-pub fn install() -> anyhow::Result<()> {
+pub fn install(no_copy: bool) -> anyhow::Result<()> {
     require_privileged()?;
-    let bin = PathBuf::from(BIN);
-    copy_self(&bin)?;
+    let bin = service_binary(no_copy, PathBuf::from(BIN))?;
+    let bin_str = bin.display().to_string();
     std::fs::create_dir_all("/Library/Logs/Lifeline")?;
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -69,7 +103,7 @@ pub fn install() -> anyhow::Result<()> {
 <dict>
   <key>Label</key><string>{LABEL}</string>
   <key>ProgramArguments</key>
-  <array><string>{BIN}</string><string>run</string></array>
+  <array><string>{bin_str}</string><string>run</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
@@ -80,15 +114,10 @@ pub fn install() -> anyhow::Result<()> {
 "#
     );
     std::fs::write(PLIST, plist)?;
-    // `lifeline` als Befehl im Terminal verfügbar machen
-    let _ = std::fs::create_dir_all("/usr/local/bin");
-    let _ = std::fs::remove_file("/usr/local/bin/lifeline");
-    if std::os::unix::fs::symlink(BIN, "/usr/local/bin/lifeline").is_ok() {
-        println!("Befehl `lifeline` ist jetzt im Terminal verfügbar.");
-    }
+    link_command(&bin);
     let _ = run("launchctl", &["bootout", &format!("system/{LABEL}")]);
     run("launchctl", &["bootstrap", "system", PLIST])?;
-    println!("Dienst installiert und gestartet ({LABEL}).");
+    println!("Dienst installiert und gestartet ({LABEL}, {bin_str}).");
     println!("Log: /Library/Logs/Lifeline/agent.log");
     Ok(())
 }
@@ -99,9 +128,7 @@ pub fn uninstall(purge: bool) -> anyhow::Result<()> {
     let _ = run("launchctl", &["bootout", &format!("system/{LABEL}")]);
     let _ = std::fs::remove_file(PLIST);
     let _ = std::fs::remove_file(BIN);
-    if std::fs::read_link("/usr/local/bin/lifeline").map(|t| t == PathBuf::from(BIN)).unwrap_or(false) {
-        let _ = std::fs::remove_file("/usr/local/bin/lifeline");
-    }
+    unlink_command();
     if purge {
         let _ = std::fs::remove_dir_all(crate::config::default_dir());
         println!("Konfiguration, Geräteschlüssel und Passwörter gelöscht.");
@@ -120,19 +147,23 @@ const BIN: &str = "/usr/local/bin/lifeline";
 const UNIT: &str = "/etc/systemd/system/lifeline.service";
 
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn install() -> anyhow::Result<()> {
+pub fn install(no_copy: bool) -> anyhow::Result<()> {
     require_privileged()?;
-    copy_self(&PathBuf::from(BIN))?;
+    let bin = service_binary(no_copy, PathBuf::from(BIN))?;
+    let bin_str = bin.display().to_string();
     std::fs::write(
         UNIT,
         format!(
             "[Unit]\nDescription=Lifeline Remote-Support-Agent\nAfter=network-online.target\nWants=network-online.target\n\n\
-             [Service]\nExecStart={BIN} run\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
+             [Service]\nExecStart={bin_str} run\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n"
         ),
     )?;
+    link_command(&bin);
     run("systemctl", &["daemon-reload"])?;
-    run("systemctl", &["enable", "--now", "lifeline.service"])?;
-    println!("Dienst installiert und gestartet (lifeline.service). Log: journalctl -u lifeline");
+    run("systemctl", &["enable", "lifeline.service"])?;
+    // restart statt start: bei Updates läuft danach sicher die neue Version
+    run("systemctl", &["restart", "lifeline.service"])?;
+    println!("Dienst installiert und gestartet (lifeline.service, {bin_str}). Log: journalctl -u lifeline");
     Ok(())
 }
 
@@ -142,7 +173,10 @@ pub fn uninstall(purge: bool) -> anyhow::Result<()> {
     let _ = run("systemctl", &["disable", "--now", "lifeline.service"]);
     let _ = std::fs::remove_file(UNIT);
     let _ = run("systemctl", &["daemon-reload"]);
-    let _ = std::fs::remove_file(BIN);
+    if std::fs::symlink_metadata(BIN).map(|m| !m.file_type().is_symlink()).unwrap_or(false) {
+        let _ = std::fs::remove_file(BIN);
+    }
+    unlink_command();
     if purge {
         let _ = std::fs::remove_dir_all(crate::config::default_dir());
         println!("Konfiguration, Geräteschlüssel und Passwörter gelöscht.");
@@ -155,25 +189,28 @@ pub fn uninstall(purge: bool) -> anyhow::Result<()> {
 // Windows
 // ---------------------------------------------------------------------------
 
+/// Eigener Ordner – nicht im App-Ordner, dort heißt die App „Lifeline.exe“
+/// (Windows unterscheidet keine Groß-/Kleinschreibung).
 #[cfg(windows)]
 fn win_bin() -> PathBuf {
     let base = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
-    PathBuf::from(base).join("Lifeline").join("lifeline.exe")
+    PathBuf::from(base).join("Lifeline Agent").join("lifeline.exe")
 }
 
 #[cfg(windows)]
-pub fn install() -> anyhow::Result<()> {
-    let bin = win_bin();
-    copy_self(&bin)?;
+pub fn install(no_copy: bool) -> anyhow::Result<()> {
+    let bin = service_binary(no_copy, win_bin())?;
     let bin_path = format!("\"{}\" service-run", bin.display());
     let _ = run("sc.exe", &["stop", SERVICE_NAME]);
     let _ = run("sc.exe", &["delete", SERVICE_NAME]);
+    // Windows braucht nach „delete“ einen Moment, bis der Name wieder frei ist
+    std::thread::sleep(std::time::Duration::from_secs(2));
     run("sc.exe", &["create", SERVICE_NAME, "binPath=", &bin_path, "start=", "auto", "DisplayName=", "Lifeline Agent"])
         .context("Dienst anlegen fehlgeschlagen – als Administrator ausführen")?;
     let _ = run("sc.exe", &["description", SERVICE_NAME, "Lifeline Remote-Support-Agent"]);
     let _ = run("sc.exe", &["failure", SERVICE_NAME, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/30000"]);
     run("sc.exe", &["start", SERVICE_NAME])?;
-    println!("Dienst installiert und gestartet ({SERVICE_NAME}).");
+    println!("Dienst installiert und gestartet ({SERVICE_NAME}, {}).", bin.display());
     Ok(())
 }
 

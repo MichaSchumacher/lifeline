@@ -120,7 +120,11 @@ enum PasswordCmd {
 
 #[derive(Subcommand)]
 enum ServiceCmd {
-    Install,
+    Install {
+        /// Diese Binary direkt als Dienst nutzen statt sie zu kopieren (für Installer)
+        #[arg(long)]
+        no_copy: bool,
+    },
     Uninstall {
         /// Auch Konfiguration, Geräteschlüssel und Passwörter löschen
         #[arg(long)]
@@ -262,7 +266,7 @@ async fn async_main(command: Command, dir: PathBuf) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Service { action } => match action {
-            ServiceCmd::Install => service::install(),
+            ServiceCmd::Install { no_copy } => service::install(no_copy),
             ServiceCmd::Uninstall { purge } => service::uninstall(purge),
         },
         Command::ServiceRun => unreachable!(),

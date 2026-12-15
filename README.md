@@ -67,39 +67,50 @@ Auch im WAN-Modus bleibt der Datenverkehr im LAN, wenn beide Geräte im selben N
 - [x] `service install` macht `lifeline` im Terminal verfügbar
 - [x] Aktivitäten-Log in verständlichen Sätzen, ohne IDs/Token-Daten, mit Filter
 
-## Plattformen & Builds
+## Stand (Phase 3)
 
-**Gebaut wird ausschließlich auf GitHub** (`.github/workflows/build.yml`):
+- [x] Sitzungen: Verbinden per ID + Passwort, Anfrage mit Zulassen/Ablehnen (30 s), Chat
+- [x] Ende-zu-Ende-verschlüsselt (X25519 + Ed25519-Handshake, ChaCha20-Poly1305); Server reicht nur durch
+- [x] Über den Server (Relay, nur Port 443 via NPM) oder direkt im LAN
+- [x] Konto-Anmeldung im Full-Client (Passwort + 2FA), Geräteliste nach Rechten,
+      verifizierter Name am Host, Direktzugriff bei Steuern-Recht, Rechte gehen mit in die Sitzung
+- [x] Badge am Host (immer im Vordergrund, Konto, Timer, Trennen, einklappbar), mehrere Supporter gleichzeitig
+- [x] Tabs für mehrere Sitzungen, × beendet Sitzung und Tab
+- [x] Rotierendes Passwort wird nach der Sitzung erneuert, Sperre nach 5 Fehlversuchen
+- [x] Installer mit eingebautem Dienst (Windows-Setup, macOS-.pkg, Linux-.deb)
 
-| | Agent/Dienst | App |
-|---|---|---|
-| macOS (Apple Silicon) | LaunchDaemon | `Lifeline.app` (zip) + DMG |
-| Windows x64 | Windows-Dienst | NSIS-Installer + MSI |
-| Linux x64 / arm64 | systemd | `.deb` (+ AppImage für x64) |
-| Server | Docker-Image `ghcr.io/michaschumacher/lifeline-server` | |
+## Geplant (Phase 4–5)
 
-- **Jeder Push nach `main`** = neue Version `0.1.<Build-Nr.>` → automatisch ein **GitHub-Release „Latest“**
-  mit allen Installern (Repo → *Releases*) und das Server-Image `:latest` / `:<Version>`.
-- Größerer Versionssprung: `version` in `Cargo.toml` erhöhen (z. B. `0.2.0` → Releases `0.2.<n>`)
-  oder eigenen Tag pushen: `git tag v1.0.0 && git push --tags`.
-- Das Server-Image ist privat (wie das Repo). Auf dem Server einmalig anmelden:
-  `docker login ghcr.io -u MichaSchumacher` mit einem Token (Scope `read:packages`).
+- Viewer-Fenster mit Tabs: Bildschirm, mehrere Monitore (umschalten oder eigene Fenster)
+- Maus & Tastatur inkl. Sondertasten-Leiste (⌘, ⌥, Ctrl, Strg, Alt, AltGr, Win/Copilot)
+- Systemaudio, geteilte Zwischenablage, Dateiübertragung, Screenshots (Speicherort wählbar)
+- Berechtigungs-Assistent (macOS Bildschirmaufnahme/Bedienungshilfen, Wayland)
+- Rechner nach Sitzungsende automatisch sperren
+- Drucker- und Laufwerksweiterleitung (beide Richtungen)
 
-Installation auf den Geräten:
+## Plattformen & Installation
 
-```bash
-# macOS / Linux – Dienst
-sudo ./lifeline-macos-arm64 service install       # bzw. lifeline-linux-x64
-# Linux – App
-sudo apt install ./Lifeline_*_amd64.deb
-```
-```powershell
-# Windows (PowerShell als Administrator)
-.\lifeline-windows-x64.exe service install
-```
+**Gebaut wird ausschließlich auf GitHub** (`.github/workflows/build.yml`). Jeder Push nach `main`
+erzeugt eine neue Version `0.1.<Build-Nr.>` und ein **GitHub-Release „Latest“** mit allen Installern.
+Der Hintergrunddienst ist in den Installern eingebaut und wird automatisch eingerichtet,
+aktualisiert und beim Deinstallieren entfernt.
 
-Hinweis macOS: Die App ist noch nicht von Apple signiert. Nach dem Download einmal
-`xattr -dr com.apple.quarantine /Applications/Lifeline.app` ausführen (oder Rechtsklick → Öffnen).
+| System | Installer (mit Dienst) | Dienst-Typ | Nur Kommandozeile |
+|---|---|---|---|
+| macOS (Apple Silicon) | `Lifeline_*_macos-arm64.pkg` | LaunchDaemon | `lifeline-macos-arm64` |
+| Windows x64 | `Lifeline_*_x64-setup.exe` | Windows-Dienst „Lifeline Agent“ | `lifeline-windows-x64.exe` |
+| Linux x64 / arm64 | `Lifeline_*_amd64.deb` / `_arm64.deb` | systemd `lifeline.service` | `lifeline-linux-x64` / `-arm64` |
+| Server | Docker-Image `ghcr.io/michaschumacher/lifeline-server` | | |
+
+Nach der Installation: Lifeline-App öffnen → **Mit Server verbinden** → Server-Adresse und
+Registrierungs-Token eintragen. Full-Clients melden sich danach mit ihrem Lifeline-Konto an.
+
+- Der Agent steckt als `lifeline-agent` in der App (macOS: `Lifeline.app/Contents/MacOS/`,
+  Windows: Programmordner, Linux: `/usr/bin/`). Im Terminal steht er als `lifeline` bereit (macOS/Linux).
+- macOS: Die Pakete sind noch nicht von Apple signiert → `.pkg` per Rechtsklick → *Öffnen*.
+- Größerer Versionssprung: `version` in `Cargo.toml` erhöhen (z. B. `0.2.0` → Releases `0.2.<n>`).
+- Das Server-Image ist privat (wie das Repo). Auf dem Server einmalig `docker login ghcr.io -u MichaSchumacher`
+  mit einem Token (Scope `read:packages`).
 
 ## Server starten (Proxmox-LXC mit Docker)
 
@@ -140,10 +151,10 @@ Relay-Portbereich) an der FritzBox bzw. UniFi direkt auf den LXC. Das kann der N
 
 ## Client registrieren
 
-Agent aus dem neuesten Release laden (siehe oben). In der Web-UI unter **Registrierung** einen Token erzeugen. Dann auf dem Gerät:
+In der Web-UI unter **Registrierung** einen Token erzeugen (Typ Host oder Full). Dann am Gerät in der
+Lifeline-App unter **Mit Server verbinden** eintragen – oder per Kommandozeile:
 
 ```bash
-sudo lifeline service install
 sudo lifeline enroll --server https://remote.example.de --token ll_…
 lifeline status
 ```

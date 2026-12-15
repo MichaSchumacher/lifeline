@@ -1,0 +1,4 @@
+#!/bin/bash
+# Lifeline: laufenden Dienst vor dem Update stoppen
+launchctl bootout system/de.lifeline.agent 2>/dev/null || true
+exit 0
