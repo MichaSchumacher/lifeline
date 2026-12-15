@@ -122,7 +122,7 @@ jobs:
           fi
           ls -la dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: lifeline-${{ matrix.slug }}
           path: dist/*
@@ -186,7 +186,7 @@ jobs:
           fi
           ls -la dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: lifeline-macos-arm64
           path: dist/*
@@ -246,8 +246,10 @@ jobs:
     needs: [version, clients, server]   # bewusst ohne macOS
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Build-Ergebnisse laden
+        uses: actions/download-artifact@v5
         with:
+          pattern: lifeline-*
           path: dist
           merge-multiple: true
       - run: ls -la dist
