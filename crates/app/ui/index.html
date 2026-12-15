@@ -29,6 +29,34 @@
       </form>
     </section>
 
+    <!-- Full-Client: Konto -->
+    <section id="account-card" class="card hidden">
+      <div id="account-out">
+        <h2>Anmelden</h2>
+        <p class="muted small-text">Mit deinem Lifeline-Konto – dein Name und deine Rechte gelten dann in jeder Sitzung.</p>
+        <form id="login-form">
+          <label>Benutzername<input name="username" autocomplete="username" required></label>
+          <label>Passwort<input name="password" type="password" autocomplete="current-password" required></label>
+          <label id="login-totp" class="hidden">2FA-Code<input name="totp" inputmode="numeric" autocomplete="one-time-code"></label>
+          <button type="submit" class="primary">Anmelden</button>
+        </form>
+      </div>
+      <div id="account-in" class="hidden">
+        <div class="session-head">
+          <div>
+            <div class="label">Angemeldet als</div>
+            <strong id="account-name"></strong> <span class="verified" title="Vom Server bestätigt">✓</span>
+            <div class="muted small-text" id="account-role"></div>
+          </div>
+          <button class="ghost small" id="logout">Abmelden</button>
+        </div>
+        <input id="device-search" placeholder="Geräte suchen …" autocomplete="off">
+        <div id="device-list" class="device-list"></div>
+      </div>
+    </section>
+
+    <!-- Mehrere gleichzeitige Sitzungen -->
+    <div id="session-tabs" class="tabs hidden"></div>
     <!-- Laufende Sitzung (Supporter oder Host) -->
     <section id="session-card" class="card session hidden">
       <div class="session-head">
@@ -36,6 +64,7 @@
           <div class="label" id="session-role">Sitzung</div>
           <strong id="session-peer">–</strong>
           <div class="muted small-text" id="session-state"></div>
+          <div class="timer mono" id="session-timer"></div>
         </div>
         <button class="danger small" id="session-close">Beenden</button>
       </div>
@@ -138,6 +167,7 @@
     <div class="modal">
       <img src="logo.svg" alt="" width="44" height="44">
       <h2 id="approval-title"><span id="approval-name"></span> möchte sich mit diesem Computer verbinden</h2>
+      <p class="verified-line hidden" id="approval-verified">✓ Verifiziertes Lifeline-Konto</p>
       <p class="muted small-text" id="approval-id"></p>
       <p class="muted small-text">Nur zulassen, wenn du diese Person kennst und Hilfe angefordert hast.</p>
       <div class="countdown"><div id="approval-bar"></div></div>

@@ -79,7 +79,7 @@ fn new_totp_secret() -> String {
     base32::encode(base32::Alphabet::Rfc4648 { padding: false }, &buf)
 }
 
-fn totp_valid(secret_b32: &str, code: &str) -> bool {
+pub fn totp_valid(secret_b32: &str, code: &str) -> bool {
     let Some(bytes) = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, secret_b32)
     else {
         return false;

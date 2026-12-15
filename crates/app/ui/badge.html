@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>Lifeline – Sitzung aktiv</title>
+  <link rel="stylesheet" href="badge.css">
+</head>
+<body>
+  <div class="badge" id="badge">
+    <div class="bar" data-tauri-drag-region>
+      <img src="logo.svg" alt="" width="20" height="20" data-tauri-drag-region>
+      <span class="live" data-tauri-drag-region></span>
+      <span class="title" id="title" data-tauri-drag-region>Fernwartung aktiv</span>
+      <span class="time mono" id="total" data-tauri-drag-region></span>
+      <button id="toggle" title="Einklappen" aria-label="Einklappen">▾</button>
+    </div>
+    <div class="rows" id="rows"></div>
+  </div>
+  <script src="badge.js"></script>
+</body>
+</html>

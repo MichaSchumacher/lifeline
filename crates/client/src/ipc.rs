@@ -9,11 +9,11 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use crate::state::AgentState;
 
 fn ok_status(state: &AgentState) -> Response {
-    Response { ok: true, error: None, status: Some(state.full_status()), session: None, chat: Vec::new() }
+    Response { ok: true, error: None, status: Some(state.full_status()), session: None, chat: Vec::new(), devices: Vec::new() }
 }
 
 fn err(e: impl std::fmt::Display) -> Response {
-    Response { ok: false, error: Some(e.to_string()), status: None, session: None, chat: Vec::new() }
+    Response { ok: false, error: Some(e.to_string()), status: None, session: None, chat: Vec::new(), devices: Vec::new() }
 }
 
 async fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
@@ -42,14 +42,42 @@ async fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
                 Err(e) => err(format!("{e:#}")),
             }
         }
-        Request::Connect { target, password } => {
-            match crate::session::connect(state.clone(), &target, password) {
+        Request::Connect { target, password, direct } => {
+            match crate::session::connect(state.clone(), &target, password, direct) {
                 Ok(info) => Response { session: Some(info), ..ok_status(state) },
                 Err(e) => err(format!("{e:#}")),
             }
         }
+        Request::Login { username, password, totp } => {
+            let rid = format!("login-{}", rand::random::<u32>());
+            let msg = lifeline_protocol::AgentMessage::UserLogin { request_id: rid.clone(), username, password, totp };
+            match state.sessions.server_call(state, rid, msg, std::time::Duration::from_secs(15)).await {
+                Ok(lifeline_protocol::ServerMessage::LoginResult { ok: true, account, .. }) => {
+                    state.set_account(account);
+                    ok_status(state)
+                }
+                Ok(lifeline_protocol::ServerMessage::LoginResult { error, .. }) => err(error.unwrap_or_else(|| "Anmeldung fehlgeschlagen".into())),
+                Ok(_) => err("Unerwartete Antwort"),
+                Err(e) if e.to_string() == "offline" => err("Keine Verbindung zum Server – das Gerät muss registriert und online sein"),
+                Err(e) => err(format!("{e:#}")),
+            }
+        }
+        Request::Logout => {
+            state.wan_send(lifeline_protocol::AgentMessage::UserLogout);
+            state.set_account(None);
+            ok_status(state)
+        }
+        Request::ListDevices => {
+            let rid = format!("list-{}", rand::random::<u32>());
+            let msg = lifeline_protocol::AgentMessage::ListDevices { request_id: rid.clone() };
+            match state.sessions.server_call(state, rid, msg, std::time::Duration::from_secs(10)).await {
+                Ok(lifeline_protocol::ServerMessage::DeviceList { devices, .. }) => Response { devices, ..ok_status(state) },
+                Ok(_) => err("Unerwartete Antwort"),
+                Err(e) => err(format!("{e:#}")),
+            }
+        }
         Request::SessionPoll { session_id, since } => match state.sessions.poll(&session_id, since) {
-            Some((info, chat)) => Response { ok: true, error: None, status: None, session: Some(info), chat },
+            Some((info, chat)) => Response { ok: true, error: None, status: None, session: Some(info), chat, devices: Vec::new() },
             None => err("Sitzung unbekannt"),
         },
         Request::SessionSend { session_id, text } => simple(state.sessions.send_chat(&session_id, text)),

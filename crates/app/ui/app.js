@@ -185,13 +185,52 @@ const STATE_TEXT = {
   connected: "Verbunden",
   closed: "Beendet",
 };
-const METHOD_TEXT = { rotating: "rotierendes Passwort", fixed: "festes Passwort", approved: "zugelassen", password: "Passwort", request: "Anfrage" };
+const METHOD_TEXT = { rotating: "rotierendes Passwort", fixed: "festes Passwort", approved: "zugelassen", password: "Passwort", request: "Anfrage", account: "Konto-Rechte" };
+
+function visibleSessions() {
+  return (st?.sessions || []).filter((s) => !dismissed.has(s.id)).sort((a, b) => a.started_at - b.started_at);
+}
 
 function pickSession() {
-  if (!st || !st.sessions) return null;
-  const open = st.sessions.filter((s) => s.state !== "closed");
-  const keep = st.sessions.find((s) => s.id === currentSession);
-  return keep || open.sort((a, b) => b.started_at - a.started_at)[0] || null;
+  const list = visibleSessions();
+  return list.find((s) => s.id === currentSession) || list.filter((s) => s.state !== "closed").pop() || list.pop() || null;
+}
+
+function fmtDuration(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h ? `${h}:` : "") + `${String(m).padStart(h ? 2 : 1, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+/** Tabs für mehrere gleichzeitige Sitzungen – X beendet Sitzung und Tab */
+function renderTabs() {
+  const list = visibleSessions();
+  const box = $("#session-tabs");
+  box.classList.toggle("hidden", list.length < 2);
+  box.innerHTML = "";
+  for (const s of list) {
+    const t = document.createElement("div");
+    t.className = "tab" + (s.id === currentSession ? " active" : "");
+    t.title = s.role === "viewer" ? "Du unterstützt" : "Wird unterstützt von";
+    t.textContent = (s.role === "viewer" ? "→ " : "← ") + s.peer_name + (s.state === "closed" ? " (beendet)" : "");
+    const x = document.createElement("button");
+    x.className = "x";
+    x.textContent = "×";
+    x.title = s.state === "closed" ? "Tab schließen" : "Sitzung beenden und Tab schließen";
+    x.onclick = (ev) => { ev.stopPropagation(); closeTab(s); };
+    t.appendChild(x);
+    t.onclick = () => { currentSession = s.id; chatSince = 0; $("#chat").innerHTML = ""; render(); pollSession(); };
+    box.appendChild(t);
+  }
+}
+
+async function closeTab(s) {
+  if (s.state !== "closed") {
+    try { await invoke("session_close", { sessionId: s.id }); } catch { /* egal */ }
+  }
+  dismissed.add(s.id);
+  if (currentSession === s.id) { currentSession = null; chatSince = 0; $("#chat").innerHTML = ""; }
+  render();
 }
 
 function renderSession(s) {
@@ -205,7 +244,8 @@ function renderSession(s) {
     $("#chat").innerHTML = "";
   }
   $("#session-role").textContent = s.role === "viewer" ? "Du unterstützt" : "Wird unterstützt von";
-  $("#session-peer").textContent = s.peer_name + (s.peer_id ? `  ·  ${fmtId(s.peer_id)}` : "");
+  $("#session-peer").textContent = s.peer_name + (s.verified && s.role === "host" ? " ✓" : "") + (s.peer_id ? `  ·  ${fmtId(s.peer_id)}` : "");
+  $("#session-timer").textContent = s.state === "connected" ? fmtDuration(Date.now() / 1000 - s.started_at) : "";
   const extra = [s.via ? s.via.toUpperCase() : "", s.method ? METHOD_TEXT[s.method] || s.method : ""].filter(Boolean).join(" · ");
   $("#session-state").textContent = s.state === "closed"
     ? `Beendet – ${s.reason || ""}`
@@ -243,6 +283,7 @@ function renderPending() {
   $("#approval").classList.toggle("hidden", !p);
   if (!p) return;
   $("#approval-name").textContent = p.peer_name;
+  $("#approval-verified").classList.toggle("hidden", !p.verified);
   $("#approval-id").textContent = p.peer_id ? `ID ${fmtId(p.peer_id)}` : "Direkt im lokalen Netz";
   $("#approval-left").textContent = `Wird in ${p.expires_in} s automatisch abgelehnt`;
   $("#approval-bar").style.width = `${Math.max(0, Math.min(100, (p.expires_in / 30) * 100))}%`;
@@ -268,9 +309,8 @@ $("#connect-form").onsubmit = async (e) => {
   error("");
   e.submitter.disabled = true;
   try {
-    const r = await invoke("connect", { target: String(f.get("target")), password });
-    currentSession = null;
-    if (r.session) renderSession(r.session);
+    const r = await invoke("connect", { target: String(f.get("target")), password, direct: false });
+    if (r.session) { currentSession = r.session.id; chatSince = 0; $("#chat").innerHTML = ""; renderSession(r.session); }
     e.target.reset();
   } catch (err) {
     error(String(err));
@@ -291,17 +331,9 @@ $("#chat-form").onsubmit = async (e) => {
   } catch (err) { error(String(err)); }
 };
 
-$("#session-close").onclick = async () => {
-  if (!currentSession) return;
+$("#session-close").onclick = () => {
   const s = st?.sessions?.find((x) => x.id === currentSession);
-  if (!s || s.state === "closed") {
-    // Beendete Sitzung ausblenden
-    $("#session-card").classList.add("hidden");
-    currentSession = null;
-    dismissed.add(s?.id);
-    return;
-  }
-  try { await invoke("session_close", { sessionId: currentSession }); } catch (err) { error(String(err)); }
+  if (s) closeTab(s);
 };
 
 const dismissed = new Set();
@@ -311,16 +343,97 @@ $("#support-name").onchange = async (e) => {
   catch (err) { error(String(err)); }
 };
 
+// --- Konto (Full-Client) ---------------------------------------------------------
+
+let devices = [];
+let deviceFilter = "";
+
+$("#login-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  error("");
+  e.submitter.disabled = true;
+  try {
+    st = await invoke("login", { username: f.get("username"), password: f.get("password"), totp: f.get("totp") || null });
+    e.target.reset();
+    $("#login-totp").classList.add("hidden");
+    toast("Angemeldet");
+    loadDevices();
+    render();
+  } catch (err) {
+    if (String(err) === "totp_required") {
+      $("#login-totp").classList.remove("hidden");
+      $("#login-form [name=totp]").focus();
+      error("Bitte 2FA-Code eingeben");
+    } else error(String(err));
+  } finally {
+    e.submitter.disabled = false;
+  }
+};
+
+$("#logout").onclick = async () => {
+  try { st = await invoke("logout"); devices = []; render(); } catch (err) { error(String(err)); }
+};
+
+$("#device-search").oninput = (e) => { deviceFilter = e.target.value.toLowerCase().replace(/\s/g, ""); renderDevices(); };
+
+async function loadDevices() {
+  if (!st?.account) return;
+  try { devices = await invoke("list_devices"); renderDevices(); } catch { /* offline */ }
+}
+
+function renderDevices() {
+  const box = $("#device-list");
+  const list = devices.filter((d) => !deviceFilter ||
+    `${d.name}${d.group || ""}${d.device_id}`.toLowerCase().replace(/\s/g, "").includes(deviceFilter));
+  box.innerHTML = list.length ? "" : '<p class="muted small-text">Keine Geräte freigegeben</p>';
+  for (const d of list) {
+    const row = document.createElement("div");
+    row.className = "device " + (d.online ? "online" : "offline");
+    row.innerHTML = '<span class="dot"></span><div class="meta"><div></div><div class="muted small-text"></div></div>';
+    row.querySelector(".meta div").textContent = d.name;
+    row.querySelector(".meta .muted").textContent = `${fmtId(d.device_id)}${d.group ? " · " + d.group : ""}`;
+    if (d.online) {
+      const direct = d.rights?.control;
+      const b = document.createElement("button");
+      b.className = direct ? "primary" : "ghost";
+      b.textContent = direct ? "Verbinden" : "Anfrage";
+      b.title = direct ? "Direkt über deine Konto-Rechte" : "Benutzer am Gerät muss zustimmen";
+      b.onclick = () => startSession(String(d.device_id), null, direct);
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  }
+}
+
+async function startSession(target, password, direct) {
+  error("");
+  try {
+    const r = await invoke("connect", { target, password, direct });
+    if (r.session) { currentSession = r.session.id; chatSince = 0; $("#chat").innerHTML = ""; renderSession(r.session); }
+  } catch (err) { error(String(err)); }
+}
+
+setInterval(loadDevices, 10000);
+
 const baseRender = render;
 render = function () {
   baseRender();
   if (!st) return;
   const isFull = (st.client_kind || st.build_kind) === "full" || st.build_kind === "full";
   $("#connect-card").classList.toggle("hidden", !isFull);
+  $("#account-card").classList.toggle("hidden", !isFull);
+  $("#account-out").classList.toggle("hidden", !!st.account);
+  $("#account-in").classList.toggle("hidden", !st.account);
+  if (st.account) {
+    $("#account-name").textContent = st.account.display_name || st.account.username;
+    $("#account-role").textContent = `${st.account.username} · ${({ admin: "Admin", technician: "Techniker", viewer: "Nur ansehen" })[st.account.role] || st.account.role}`;
+    if (!devices.length) loadDevices();
+  }
+  renderTabs();
   const nameInput = $("#support-name");
   if (document.activeElement !== nameInput) nameInput.value = st.support_name || "";
-  const s = pickSession();
-  renderSession(s && !dismissed.has(s.id) ? s : null);
+  renderSession(pickSession());
   renderPending();
 };
 

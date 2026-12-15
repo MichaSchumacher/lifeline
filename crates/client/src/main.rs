@@ -72,7 +72,22 @@ enum Command {
         /// Diese Chatnachricht senden und danach beenden (zum Testen)
         #[arg(long)]
         message: Option<String>,
+        /// Direkt über die Rechte des angemeldeten Kontos (ohne Passwort/Rückfrage)
+        #[arg(long)]
+        direct: bool,
     },
+    /// Full-Client: mit Konto am Server anmelden
+    Login {
+        #[arg(long)]
+        user: String,
+        /// Ohne: Eingabe im Terminal
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        totp: Option<String>,
+    },
+    /// Full-Client: Konto abmelden
+    Logout,
     /// Lifeline-Geräte im lokalen Netz suchen (mDNS/Bonjour)
     Discover {
         /// Suchdauer in Sekunden
@@ -203,7 +218,32 @@ async fn async_main(command: Command, dir: PathBuf) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Password { action } => password(&dir, action).await,
-        Command::Connect { target, password, message } => cli_connect(&dir, target, password, message).await,
+        Command::Connect { target, password, message, direct } => cli_connect(&dir, target, password, message, direct).await,
+        Command::Login { user, password, totp } => {
+            let password = match password {
+                Some(p) => p,
+                None => {
+                    eprint!("Passwort: ");
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line.trim_end_matches(['\r', '\n']).to_string()
+                }
+            };
+            let r = ipc::request(&dir, &lifeline_protocol::local::Request::Login { username: user, password, totp })
+                .await
+                .context("Lifeline-Dienst läuft nicht")?;
+            if !r.ok {
+                anyhow::bail!("{}", r.error.unwrap_or_default());
+            }
+            let a = r.status.and_then(|s| s.account).context("Keine Kontodaten")?;
+            println!("Angemeldet als {} ({}, Rolle {})", a.display_name, a.username, a.role);
+            Ok(())
+        }
+        Command::Logout => {
+            ipc::request(&dir, &lifeline_protocol::local::Request::Logout).await.context("Lifeline-Dienst läuft nicht")?;
+            println!("Abgemeldet.");
+            Ok(())
+        }
         Command::Discover { seconds } => {
             println!("Suche {seconds} s nach Lifeline-Geräten im LAN …");
             let found = lan::discover(seconds).await?;
@@ -229,9 +269,9 @@ async fn async_main(command: Command, dir: PathBuf) -> anyhow::Result<()> {
     }
 }
 
-async fn cli_connect(dir: &Path, target: String, password: Option<String>, mut message: Option<String>) -> anyhow::Result<()> {
+async fn cli_connect(dir: &Path, target: String, password: Option<String>, mut message: Option<String>, direct: bool) -> anyhow::Result<()> {
     use lifeline_protocol::local::{Request, SessionState};
-    let resp = ipc::request(dir, &Request::Connect { target, password })
+    let resp = ipc::request(dir, &Request::Connect { target, password, direct })
         .await
         .context("Lifeline-Dienst läuft nicht")?;
     if !resp.ok {

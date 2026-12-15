@@ -32,8 +32,8 @@ struct SessionView {
 }
 
 #[tauri::command]
-async fn connect(target: String, password: Option<String>) -> Result<SessionView, String> {
-    let r = local::call(Request::Connect { target, password }).await?;
+async fn connect(target: String, password: Option<String>, direct: Option<bool>) -> Result<SessionView, String> {
+    let r = local::call(Request::Connect { target, password, direct: direct.unwrap_or(false) }).await?;
     Ok(SessionView { session: r.session, chat: r.chat })
 }
 
@@ -57,6 +57,61 @@ async fn session_close(session_id: String) -> Result<(), String> {
 async fn approve(session_id: String, accept: bool) -> Result<Status, String> {
     local::call(Request::Approve { session_id, accept }).await?;
     local::request(Request::Status).await
+}
+
+#[tauri::command]
+async fn login(username: String, password: String, totp: Option<String>) -> Result<Status, String> {
+    local::request(Request::Login { username, password, totp }).await
+}
+
+#[tauri::command]
+async fn logout() -> Result<Status, String> {
+    local::request(Request::Logout).await
+}
+
+#[tauri::command]
+async fn list_devices() -> Result<Vec<lifeline_protocol::RemoteDevice>, String> {
+    Ok(local::call(Request::ListDevices).await?.devices)
+}
+
+/// Badge ein-/ausklappen
+#[tauri::command]
+fn badge_resize(app: AppHandle, expanded: bool, rows: Option<u32>) {
+    if let Some(w) = app.get_webview_window("badge") {
+        let h = if expanded { 58.0 + 44.0 * rows.unwrap_or(1).max(1) as f64 } else { 40.0 };
+        let wdt = if expanded { 320.0 } else { 190.0 };
+        let _ = w.set_size(tauri::LogicalSize::new(wdt, h));
+    }
+}
+
+/// Badge am Host: zeigt, wer verbunden ist (immer im Vordergrund).
+fn update_badge(app: &AppHandle, host_sessions: usize) {
+    let existing = app.get_webview_window("badge");
+    match (host_sessions > 0, existing) {
+        (true, None) => {
+            let builder = tauri::WebviewWindowBuilder::new(app, "badge", tauri::WebviewUrl::App("badge.html".into()))
+                .title("Lifeline – Sitzung aktiv")
+                .inner_size(320.0, 102.0)
+                .resizable(false)
+                .decorations(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focused(false)
+                .visible_on_all_workspaces(true);
+            if let Ok(w) = builder.build() {
+                // Oben mittig auf dem Hauptbildschirm
+                if let Ok(Some(m)) = w.primary_monitor() {
+                    let scale = m.scale_factor();
+                    let size = m.size().to_logical::<f64>(scale);
+                    let _ = w.set_position(tauri::LogicalPosition::new((size.width - 320.0) / 2.0, 36.0));
+                }
+            }
+        }
+        (false, Some(w)) => {
+            let _ = w.close();
+        }
+        _ => {}
+    }
 }
 
 #[tauri::command]
@@ -268,6 +323,10 @@ fn main() {
             session_close,
             approve,
             set_support_name,
+            login,
+            logout,
+            list_devices,
+            badge_resize,
             status,
             rotate_password,
             set_lan,
@@ -322,6 +381,14 @@ fn main() {
                 let mut tick: u32 = 0;
                 loop {
                     let status = local::request(Request::Status).await;
+                    // Badge für laufende Host-Sitzungen
+                    if let Ok(st) = &status {
+                        let hosts = st.sessions.iter().filter(|s| {
+                            s.role == lifeline_protocol::local::SessionRole::Host
+                                && s.state == lifeline_protocol::local::SessionState::Connected
+                        }).count();
+                        update_badge(&app_handle, hosts);
+                    }
                     // Neue Verbindungsanfrage → Fenster sofort zeigen
                     if let Ok(st) = &status {
                         match &st.pending {

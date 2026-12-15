@@ -1,7 +1,7 @@
 {
   "identifier": "default",
   "description": "Rechte des Hauptfensters",
-  "windows": ["main"],
+  "windows": ["main", "badge"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging"

@@ -122,6 +122,10 @@ HOST_ID=$(target/debug/lifeline --config-dir .localtest/host status | awk -F': *
 HOST_PW=$(target/debug/lifeline --config-dir .localtest/host status | awk -F': *' '/^Passwort/ {print $2}')
 echo "Host-ID: $HOST_ID"
 
+echo "== Full-Client mit Konto anmelden =="
+target/debug/lifeline --config-dir .localtest/agent login --user admin --password "$ADMIN_PW" \
+  || fail "Konto-Anmeldung im Client fehlgeschlagen"
+
 echo "== Sitzung testen: Full-Client → Host mit Passwort, Chat, Ende =="
 target/debug/lifeline --config-dir .localtest/agent connect "$HOST_ID" --password "$HOST_PW" --message "Hallo vom Test" \
   || fail "Sitzung mit Passwort fehlgeschlagen – siehe .localtest/agent.log / host.log"
@@ -135,6 +139,10 @@ if target/debug/lifeline --config-dir .localtest/agent connect "$HOST_ID" --pass
 else
   fail "Falsches Passwort wurde nicht abgelehnt"
 fi
+
+echo "== Direkt verbinden über Konto-Rechte (Admin) =="
+target/debug/lifeline --config-dir .localtest/agent connect "$HOST_ID" --direct --message "Direktzugriff-Test" \
+  || fail "Direktzugriff über Konto fehlgeschlagen"
 
 echo "== Lifeline-App starten =="
 LIFELINE_SOCKET="$PWD/.localtest/agent/agent.sock" nohup target/debug/lifeline-app > .localtest/app.log 2>&1 &

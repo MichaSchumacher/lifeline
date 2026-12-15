@@ -38,6 +38,8 @@ pub struct AgentState {
     pub sessions: Sessions,
     /// Sendekanal der aktiven Server-Verbindung (None = offline)
     wan_tx: std::sync::Mutex<Option<mpsc::UnboundedSender<AgentMessage>>>,
+    /// Am Server angemeldetes Konto (Full-Client)
+    account: std::sync::Mutex<Option<lifeline_protocol::AccountInfo>>,
 }
 
 impl AgentState {
@@ -62,6 +64,7 @@ impl AgentState {
             lan_changed: Notify::new(),
             sessions: Sessions::default(),
             wan_tx: std::sync::Mutex::new(None),
+            account: std::sync::Mutex::new(None),
         }))
     }
 
@@ -99,7 +102,18 @@ impl AgentState {
         self.inner.read().expect("lock").secrets.verify(input)
     }
 
+    pub fn set_account(&self, account: Option<lifeline_protocol::AccountInfo>) {
+        *self.account.lock().expect("lock") = account;
+    }
+
+    pub fn account(&self) -> Option<lifeline_protocol::AccountInfo> {
+        self.account.lock().expect("lock").clone()
+    }
+
     pub fn support_name(&self) -> String {
+        if let Some(a) = self.account() {
+            return if a.display_name.trim().is_empty() { a.username } else { a.display_name };
+        }
         self.config()
             .support_name
             .filter(|n| !n.trim().is_empty())
@@ -163,6 +177,7 @@ impl AgentState {
         st.support_name = self.support_name();
         st.sessions = self.sessions.list();
         st.pending = self.sessions.pending();
+        st.account = self.account();
         st
     }
 
@@ -196,6 +211,7 @@ impl AgentState {
             support_name: String::new(),
             sessions: Vec::new(),
             pending: None,
+            account: None,
         }
     }
 }

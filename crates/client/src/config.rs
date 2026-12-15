@@ -41,6 +41,13 @@ pub struct AgentConfig {
     /// Anzeigename als Supporter („Micha Schumacher möchte sich verbinden“)
     #[serde(default)]
     pub support_name: Option<String>,
+    /// Supporter mit passenden Konto-Rechten dürfen ohne Passwort/Rückfrage verbinden
+    #[serde(default = "default_true")]
+    pub allow_account_access: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl AgentConfig {
@@ -53,6 +60,7 @@ impl AgentConfig {
             signing_key: B64.encode(key.to_bytes()),
             lan: LanConfig::default(),
             support_name: None,
+            allow_account_access: true,
         }
     }
 

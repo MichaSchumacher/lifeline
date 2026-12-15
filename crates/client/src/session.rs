@@ -27,8 +27,8 @@ use hkdf::Hkdf;
 use lifeline_protocol::{
     local::{ChatLine, PendingApproval, SessionInfo, SessionRole, SessionState},
     session::{self, Hello, HelloAck, Msg, HANDSHAKE_VERSION},
-    AgentMessage, ClientKind, DeviceId, LanRequest, ServerMessage, SessionEventKind, SessionKind,
-    PROTOCOL_VERSION,
+    AccountInfo, AgentMessage, ClientKind, DeviceId, LanRequest, Rights, ServerMessage,
+    SessionEventKind, SessionKind, PROTOCOL_VERSION,
 };
 use rand::RngCore;
 use sha2::Sha256;
@@ -451,6 +451,29 @@ impl Sessions {
         }
     }
 
+    /// Nachricht an den Server schicken und auf die Antwort mit derselben request_id warten
+    pub async fn server_call(
+        &self,
+        state: &AgentState,
+        request_id: String,
+        msg: AgentMessage,
+        timeout: Duration,
+    ) -> anyhow::Result<ServerMessage> {
+        let (tx, rx) = oneshot::channel();
+        self.requests.lock().expect("lock").insert(request_id.clone(), tx);
+        if !state.wan_send(msg) {
+            self.requests.lock().expect("lock").remove(&request_id);
+            bail!("offline");
+        }
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(reply)) => Ok(reply),
+            _ => {
+                self.requests.lock().expect("lock").remove(&request_id);
+                bail!("Server antwortet nicht")
+            }
+        }
+    }
+
     fn too_many_failures(&self) -> bool {
         let mut f = self.failures.lock().expect("lock");
         f.retain(|t| t.elapsed() < FAILURE_WINDOW);
@@ -467,7 +490,7 @@ impl Sessions {
 // ---------------------------------------------------------------------------
 
 /// Startet eine Verbindung. Kehrt sofort zurück; der Aufbau läuft im Hintergrund.
-pub fn connect(state: Arc<AgentState>, target: &str, password: Option<String>) -> anyhow::Result<SessionInfo> {
+pub fn connect(state: Arc<AgentState>, target: &str, password: Option<String>, direct: bool) -> anyhow::Result<SessionInfo> {
     let st = state.status();
     if st.client_kind.unwrap_or(st.build_kind) != ClientKind::Full && st.build_kind != ClientKind::Full {
         bail!("Support geben ist nur mit dem Full-Client möglich");
@@ -476,7 +499,14 @@ pub fn connect(state: Arc<AgentState>, target: &str, password: Option<String>) -
     if Some(target) == st.device_id {
         bail!("Das ist die eigene ID");
     }
-    let password = password.filter(|p| !p.is_empty());
+    let password = if direct { None } else { password.filter(|p| !p.is_empty()) };
+    let kind = if direct {
+        SessionKind::Account
+    } else if password.is_some() {
+        SessionKind::Password
+    } else {
+        SessionKind::Request
+    };
     let info = SessionInfo {
         id: random_hex(12),
         role: SessionRole::Viewer,
@@ -484,14 +514,16 @@ pub fn connect(state: Arc<AgentState>, target: &str, password: Option<String>) -
         peer_name: target.to_string(),
         state: SessionState::Connecting,
         reason: None,
-        method: Some(if password.is_some() { "password" } else { "request" }.into()),
+        method: Some(match kind { SessionKind::Account => "account", SessionKind::Password => "password", SessionKind::Request => "request" }.into()),
         via: String::new(),
         started_at: now(),
+        verified: false,
+        rights: None,
     };
     state.sessions.add(info.clone());
     let id = info.id.clone();
     tokio::spawn(async move {
-        if let Err(e) = run_viewer(state.clone(), &id, target, password).await {
+        if let Err(e) = run_viewer(state.clone(), &id, target, password, kind).await {
             tracing::info!("Sitzung {id}: {e:#}");
             state.sessions.close(&id, &format!("{e:#}"));
         }
@@ -506,22 +538,13 @@ async fn open_wan_viewer(
 ) -> anyhow::Result<(Link, String, String, String)> {
     let server = state.config().server_url.ok_or_else(|| anyhow!("offline"))?;
     let request_id = random_hex(8);
-    let (tx, rx) = oneshot::channel();
-    state.sessions.requests.lock().expect("lock").insert(request_id.clone(), tx);
-    let sent = state.wan_send(AgentMessage::SessionRequest {
+    let msg = AgentMessage::SessionRequest {
         request_id: request_id.clone(),
         target,
         kind,
         requester_name: state.support_name(),
-    });
-    if !sent {
-        state.sessions.requests.lock().expect("lock").remove(&request_id);
-        bail!("offline");
-    }
-    let reply = tokio::time::timeout(Duration::from_secs(15), rx)
-        .await
-        .map_err(|_| anyhow!("Server antwortet nicht"))?
-        .map_err(|_| anyhow!("offline"))?;
+    };
+    let reply = state.sessions.server_call(state, request_id, msg, Duration::from_secs(15)).await?;
     match reply {
         ServerMessage::SessionReady { session_id, relay_token, peer_name, peer_public_key, .. } => {
             let link = connect_relay(&server, &session_id, &relay_token).await?;
@@ -595,8 +618,8 @@ async fn run_viewer(
     id: &str,
     target: DeviceId,
     password: Option<String>,
+    kind: SessionKind,
 ) -> anyhow::Result<()> {
-    let kind = if password.is_some() { SessionKind::Password } else { SessionKind::Request };
 
     // 1. Verbindung herstellen: zuerst über den Server, sonst direkt im LAN
     let (mut link, transcript_id, expected_key, peer_name) =
@@ -606,7 +629,7 @@ async fn run_viewer(
                 let msg = format!("{e:#}");
                 let try_lan = msg == "offline" || msg.contains("nicht online") || msg.contains("Unbekannte ID")
                     || msg.contains("Server antwortet nicht");
-                if !try_lan {
+                if !try_lan || kind == SessionKind::Account {
                     return Err(e);
                 }
                 if state.config().lan.enabled || state.config().server_url.is_none() || msg != "offline" {
@@ -620,11 +643,12 @@ async fn run_viewer(
         i.via = link.via.into();
         i.peer_name = peer_name.clone();
         i.state = SessionState::Authenticating;
+        i.verified = transcript_id != "lan";
     });
 
     // 2. Handshake + Anmeldung
     let (mut chan, _ack) = handshake_viewer(&state, &mut link, &transcript_id, expected_key.as_deref()).await?;
-    if password.is_none() {
+    if kind == SessionKind::Request {
         state.sessions.update(id, |i| i.state = SessionState::WaitingApproval);
     }
     link.writer.send(chan.seal(&Msg::Auth { password })?).await?;
@@ -638,6 +662,7 @@ async fn run_viewer(
         Msg::AuthResult { ok: true, method, .. } => {
             state.sessions.update(id, |i| {
                 i.state = SessionState::Connected;
+                i.started_at = now(); // Timer zählt ab Verbindungsbeginn
                 if method.is_some() {
                     i.method = method;
                 }
@@ -662,7 +687,7 @@ async fn run_viewer(
 
 /// Vom Server vermittelte Sitzung annehmen (WAN)
 pub fn host_from_offer(state: Arc<AgentState>, offer: ServerMessage) {
-    let ServerMessage::SessionOffer { session_id, relay_token, peer_id, peer_name, peer_public_key, .. } = offer else {
+    let ServerMessage::SessionOffer { session_id, relay_token, kind, peer_id, peer_name, peer_public_key, account, rights } = offer else {
         return;
     };
     tokio::spawn(async move {
@@ -674,7 +699,8 @@ pub fn host_from_offer(state: Arc<AgentState>, offer: ServerMessage) {
                 return;
             }
         };
-        run_host(state, link, session_id.clone(), session_id, Some(peer_public_key), Some(peer_id), peer_name).await;
+        let offer = HostOffer { kind, account, rights };
+        run_host(state, link, session_id.clone(), session_id, Some(peer_public_key), Some(peer_id), peer_name, Some(offer)).await;
     });
 }
 
@@ -682,10 +708,18 @@ pub fn host_from_offer(state: Arc<AgentState>, offer: ServerMessage) {
 pub fn host_from_lan(state: Arc<AgentState>, reader: OwnedReadHalf, writer: OwnedWriteHalf) {
     tokio::spawn(async move {
         let link = Link { reader: FrameReader::Tcp(reader), writer: FrameWriter::Tcp(writer), via: "lan" };
-        run_host(state, link, random_hex(12), "lan".into(), None, None, String::new()).await;
+        run_host(state, link, random_hex(12), "lan".into(), None, None, String::new(), None).await;
     });
 }
 
+/// Was der Server über die Sitzung zugesichert hat (nur WAN)
+struct HostOffer {
+    kind: SessionKind,
+    account: Option<AccountInfo>,
+    rights: Rights,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_host(
     state: Arc<AgentState>,
     mut link: Link,
@@ -694,6 +728,7 @@ async fn run_host(
     expected_viewer_key: Option<String>,
     peer_id: Option<DeviceId>,
     peer_name: String,
+    offer: Option<HostOffer>,
 ) {
     let (mut chan, hello) =
         match handshake_host(&state, &mut link, &transcript_id, expected_viewer_key.as_deref()).await {
@@ -705,6 +740,9 @@ async fn run_host(
             }
         };
     let peer_name = if peer_name.is_empty() { hello.name.clone() } else { peer_name };
+    let verified = offer.as_ref().map(|o| o.account.is_some()).unwrap_or(false);
+    let rights = offer.as_ref().map(|o| o.rights).unwrap_or_else(Rights::all);
+    let offer_kind = offer.as_ref().map(|o| o.kind);
     state.sessions.add(SessionInfo {
         id: id.clone(),
         role: SessionRole::Host,
@@ -715,6 +753,8 @@ async fn run_host(
         method: None,
         via: link.via.into(),
         started_at: now(),
+        verified,
+        rights: Some(rights),
     });
 
     // Anmeldung
@@ -737,9 +777,16 @@ async fn run_host(
                 }
             }
         }
+        Some(Msg::Auth { password: None }) if offer_kind == Some(SessionKind::Account) => {
+            if state.config().allow_account_access {
+                Ok("account")
+            } else {
+                Err("Direktzugriff über Konto-Rechte ist auf diesem Gerät ausgeschaltet".into())
+            }
+        }
         Some(Msg::Auth { password: None }) => {
             state.sessions.update(&id, |i| i.state = SessionState::WaitingApproval);
-            match ask_user(&state, &id, &peer_name, peer_id.or(Some(hello.id))).await {
+            match ask_user(&state, &id, &peer_name, peer_id.or(Some(hello.id)), verified).await {
                 true => Ok("approved"),
                 false => Err("Der Benutzer hat die Anfrage abgelehnt".into()),
             }
@@ -758,6 +805,7 @@ async fn run_host(
             }
             state.sessions.update(&id, |i| {
                 i.state = SessionState::Connected;
+                i.started_at = now();
                 i.method = Some(method.into());
             });
             report(&state, &id, SessionEventKind::Started, Some(method), &peer_name);
@@ -785,7 +833,7 @@ async fn run_host(
 }
 
 /// Fragt den Benutzer am Host (Fenster der Lifeline-App). Ohne Antwort = Nein.
-async fn ask_user(state: &AgentState, id: &str, peer_name: &str, peer_id: Option<DeviceId>) -> bool {
+async fn ask_user(state: &AgentState, id: &str, peer_name: &str, peer_id: Option<DeviceId>, verified: bool) -> bool {
     let (tx, rx) = oneshot::channel();
     state.sessions.pending.lock().expect("lock").insert(
         id.to_string(),
@@ -793,6 +841,7 @@ async fn ask_user(state: &AgentState, id: &str, peer_name: &str, peer_id: Option
             info: PendingApproval {
                 session_id: id.to_string(),
                 peer_name: peer_name.to_string(),
+                verified,
                 peer_id,
                 expires_in: APPROVAL_TIMEOUT.as_secs(),
             },

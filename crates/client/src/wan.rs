@@ -61,6 +61,7 @@ pub async fn run_forever(state: Arc<AgentState>) -> anyhow::Result<()> {
         let started = Instant::now();
         let result = connect_once(&state, &server).await;
         state.set_wan_tx(None);
+        state.set_account(None);
         match result {
             Ok(Outcome::Disconnected) => {
                 tracing::warn!("Verbindung zum Server getrennt");
@@ -121,7 +122,11 @@ async fn connect_once(state: &Arc<AgentState>, server: &str) -> anyhow::Result<O
                     Err(e) => { tracing::warn!("Unbekannte Server-Nachricht: {e}"); continue; }
                 };
                 // Antworten auf eigene Sitzungsanfragen an die Sitzungsverwaltung geben
-                if let ServerMessage::SessionReady { request_id, .. } | ServerMessage::SessionFailed { request_id, .. } = &msg {
+                if let ServerMessage::SessionReady { request_id, .. }
+                    | ServerMessage::SessionFailed { request_id, .. }
+                    | ServerMessage::LoginResult { request_id, .. }
+                    | ServerMessage::DeviceList { request_id, .. } = &msg
+                {
                     let rid = request_id.clone();
                     state.sessions.deliver(&rid, msg.clone());
                     continue;
@@ -154,7 +159,14 @@ async fn connect_once(state: &Arc<AgentState>, server: &str) -> anyhow::Result<O
                     offer @ ServerMessage::SessionOffer { .. } => {
                         crate::session::host_from_offer(state.clone(), offer);
                     }
-                    ServerMessage::SessionReady { .. } | ServerMessage::SessionFailed { .. } => {}
+                    ServerMessage::AccountState { account } => {
+                        if let Some(a) = &account {
+                            tracing::info!("Angemeldet als {} ({})", a.display_name, a.username);
+                        }
+                        state.set_account(account);
+                    }
+                    ServerMessage::SessionReady { .. } | ServerMessage::SessionFailed { .. }
+                    | ServerMessage::LoginResult { .. } | ServerMessage::DeviceList { .. } => {}
                 }
             }
             Some(out) = out_rx.recv() => {

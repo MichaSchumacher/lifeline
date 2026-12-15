@@ -495,10 +495,13 @@ const AUDIT = {
   device_updated: { cat: "devices", text: (d) =>
     `hat Gerät „${d.device || "?"}“ bearbeitet${d.device_group ? ` – Gruppe „${d.device_group}“` : ""}${d.client_kind ? `, Typ ${KIND(d.client_kind)}` : ""}` },
   device_deleted: { cat: "devices", warn: true, text: (d) => `hat Gerät „${d.device || "?"}“ entfernt` },
+  client_login: { cat: "login", text: (d) => `hat sich im Lifeline-Client angemeldet${d.ip ? ` (IP ${d.ip})` : ""}` },
+  client_login_failed: { cat: "login", warn: true, text: (d) => `Anmeldung im Lifeline-Client fehlgeschlagen${d.ip ? ` (IP ${d.ip})` : ""}` },
+  client_logout: { cat: "login", text: () => "hat sich im Lifeline-Client abgemeldet" },
   session_requested: { cat: "sessions", text: (d) =>
-    `${d.supporter || "Supporter"} möchte sich mit „${d.target || "?"}“ verbinden (${d.kind === "request" ? "Anfrage" : "ID + Passwort"})` },
+    `${d.supporter || "Supporter"} möchte sich mit „${d.target || "?"}“ verbinden (${{ request: "Anfrage", account: "direkt über Konto-Rechte", password: "ID + Passwort" }[d.kind] || d.kind})` },
   session_started: { cat: "sessions", text: (d) =>
-    `Sitzung gestartet mit ${d.supporter || "Supporter"}${d.method ? ` (${{ rotating: "rotierendes Passwort", fixed: "festes Passwort", approved: "vom Benutzer zugelassen" }[d.method] || d.method})` : ""}` },
+    `Sitzung gestartet mit ${d.supporter || "Supporter"}${d.method ? ` (${{ rotating: "rotierendes Passwort", fixed: "festes Passwort", approved: "vom Benutzer zugelassen", account: "Konto-Rechte" }[d.method] || d.method})` : ""}` },
   session_rejected: { cat: "sessions", warn: true, text: (d) => `Sitzung abgelehnt (${d.supporter || "Supporter"})` },
   session_ended: { cat: "sessions", text: (d) => `Sitzung beendet (${d.supporter || "Supporter"})` },
 };

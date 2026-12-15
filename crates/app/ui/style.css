@@ -91,6 +91,24 @@ form .btns .primary { width: auto; margin: 0; }
 .modal h2 { font-size: 16px; margin: 12px 0 4px; }
 .countdown { height: 4px; background: var(--card2); border-radius: 99px; overflow: hidden; margin: 14px 0 6px; }
 .countdown div { height: 100%; background: var(--accent); transition: width 1s linear; }
+.verified { color: var(--accent); font-weight: 700; }
+.verified-line { color: var(--accent); font-size: 12px; font-weight: 600; margin: 4px 0; }
+.timer { font-size: 22px; font-weight: 600; margin-top: 6px; letter-spacing: .04em; }
+#device-search { margin: 12px 0 8px; }
+.device-list { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
+.device { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius); background: var(--bg); }
+.device.offline { opacity: .5; }
+.device .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; margin: 0; }
+.device.online .dot { background: var(--accent); }
+.device .meta { flex: 1; min-width: 0; }
+.device .meta div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.device button { padding: 4px 10px; font-size: 12px; }
+.tabs { display: flex; gap: 4px; overflow-x: auto; margin-bottom: -10px; }
+.tab { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; border-radius: 10px 10px 0 0; background: var(--card2);
+  color: var(--muted); font-size: 12px; cursor: pointer; white-space: nowrap; border: 1px solid var(--border); border-bottom: 0; }
+.tab.active { background: var(--card); color: var(--text); border-color: var(--accent); }
+.tab .x { border: 0; background: transparent; color: var(--muted); padding: 0 4px; font-size: 14px; line-height: 1; }
+.tab .x:hover { color: var(--danger); }
 footer { padding: 8px 18px 14px; text-align: center; }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--accent); color: var(--accent-text);
   padding: 7px 14px; border-radius: 99px; font-weight: 600; font-size: 13px; }

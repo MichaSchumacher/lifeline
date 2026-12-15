@@ -169,6 +169,17 @@ pub enum AgentMessage {
         /// Anzeigename des Supporters (z. B. „Micha Schumacher“)
         requester_name: String,
     },
+    /// Full-Client: Konto anmelden (Passwort + ggf. 2FA)
+    UserLogin {
+        request_id: String,
+        username: String,
+        password: String,
+        #[serde(default)]
+        totp: Option<String>,
+    },
+    UserLogout,
+    /// Full-Client: Geräte, die das angemeldete Konto sehen darf
+    ListDevices { request_id: String },
     /// Host meldet Sitzungsereignisse fürs Audit-Log (ohne Inhalte).
     SessionEvent {
         session_id: String,
@@ -188,6 +199,46 @@ pub enum SessionKind {
     Password,
     /// Anfrage, die am Host mit Ja/Nein beantwortet wird
     Request,
+    /// Direkt über die Rechte des angemeldeten Kontos (ohne Passwort/Rückfrage)
+    Account,
+}
+
+/// Rechte eines Kontos auf einem Gerät (aus Benutzer-/Gerätegruppen)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rights {
+    pub view: bool,
+    pub control: bool,
+    pub terminal: bool,
+    pub files: bool,
+}
+
+impl Rights {
+    pub fn all() -> Self {
+        Self { view: true, control: true, terminal: true, files: true }
+    }
+    pub fn view_only() -> Self {
+        Self { view: true, ..Self::default() }
+    }
+}
+
+/// Am Server angemeldetes Konto (Name wird vom Server bestätigt)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountInfo {
+    pub username: String,
+    pub display_name: String,
+    pub role: String,
+}
+
+/// Gerät aus Sicht eines Kontos (für die Geräteliste im Full-Client)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteDevice {
+    pub device_id: DeviceId,
+    pub name: String,
+    pub group: Option<String>,
+    pub online: bool,
+    pub os: String,
+    pub client_kind: ClientKind,
+    pub rights: Rights,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +278,12 @@ pub enum ServerMessage {
         peer_name: String,
         /// Geräteschlüssel des Supporters (Base64) – der Host prüft den Handshake damit.
         peer_public_key: String,
+        /// Vom Server bestätigtes Konto des Supporters
+        #[serde(default)]
+        account: Option<AccountInfo>,
+        /// Was der Supporter in dieser Sitzung darf
+        #[serde(default)]
+        rights: Rights,
     },
     /// An den Supporter: Sitzung vermittelt, jetzt mit dem Relay verbinden.
     SessionReady {
@@ -240,6 +297,18 @@ pub enum ServerMessage {
     SessionFailed {
         request_id: String,
         reason: String,
+    },
+    /// Aktuelles Konto dieses Geräts (nach Anmeldung, Abmeldung, Verbindungsaufbau)
+    AccountState { account: Option<AccountInfo> },
+    LoginResult {
+        request_id: String,
+        ok: bool,
+        error: Option<String>,
+        account: Option<AccountInfo>,
+    },
+    DeviceList {
+        request_id: String,
+        devices: Vec<RemoteDevice>,
     },
 }
 
@@ -395,8 +464,17 @@ pub mod local {
         /// Erstregistrierung über den Dienst (nur solange das Gerät noch nicht
         /// registriert ist – danach nur noch per Kommandozeile mit Admin-Rechten)
         Enroll { server: String, token: String },
-        /// Full-Client: Verbindung aufbauen (mit Passwort) oder Anfrage senden (ohne)
-        Connect { target: String, password: Option<String> },
+        /// Full-Client: Verbindung aufbauen (mit Passwort), Anfrage senden (ohne)
+        /// oder direkt über Kontorechte (`direct`)
+        Connect {
+            target: String,
+            password: Option<String>,
+            #[serde(default)]
+            direct: bool,
+        },
+        Login { username: String, password: String, totp: Option<String> },
+        Logout,
+        ListDevices,
         /// Sitzungsstatus + neue Chatzeilen ab `since`
         SessionPoll { session_id: String, since: u64 },
         SessionSend { session_id: String, text: String },
@@ -436,6 +514,11 @@ pub mod local {
         /// wan | lan
         pub via: String,
         pub started_at: u64,
+        /// Name vom Server bestätigt (angemeldetes Konto)
+        #[serde(default)]
+        pub verified: bool,
+        #[serde(default)]
+        pub rights: Option<super::Rights>,
     }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -451,6 +534,8 @@ pub mod local {
     pub struct PendingApproval {
         pub session_id: String,
         pub peer_name: String,
+        #[serde(default)]
+        pub verified: bool,
         pub peer_id: Option<DeviceId>,
         pub expires_in: u64,
     }
@@ -495,6 +580,9 @@ pub mod local {
         pub sessions: Vec<SessionInfo>,
         #[serde(default)]
         pub pending: Option<PendingApproval>,
+        /// Angemeldetes Konto (Full-Client)
+        #[serde(default)]
+        pub account: Option<super::AccountInfo>,
     }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -508,6 +596,8 @@ pub mod local {
         pub session: Option<SessionInfo>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub chat: Vec<ChatLine>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub devices: Vec<super::RemoteDevice>,
     }
 
     pub const SOCKET_NAME: &str = "agent.sock";

@@ -19,8 +19,9 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use dashmap::DashMap;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use lifeline_protocol::{
-    auth_payload, AgentMessage, ClientKind, DeviceId, DeviceInfo, EnrollRequest, EnrollResponse,
-    ServerMessage, SessionEventKind, SessionKind, PROTOCOL_VERSION,
+    auth_payload, AccountInfo, AgentMessage, ClientKind, DeviceId, DeviceInfo, EnrollRequest,
+    EnrollResponse, RemoteDevice, Rights, ServerMessage, SessionEventKind, SessionKind,
+    PROTOCOL_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
@@ -303,6 +304,8 @@ async fn handle_socket(st: AppState, socket: WebSocket, ip: String) -> anyhow::R
     sink.send(encode(&ServerMessage::AuthOk { device_id, client_kind }))
         .await?;
     sink.send(encode(&ServerMessage::RequestInfo)).await?;
+    let account = account_for_device(&st.db, device_uuid).await.map(|(_, a)| a);
+    sink.send(encode(&ServerMessage::AccountState { account })).await?;
     tracing::info!("Gerät {device_id} verbunden ({ip})");
 
     // 2. Hauptschleife
@@ -333,6 +336,27 @@ async fn handle_socket(st: AppState, socket: WebSocket, ip: String) -> anyhow::R
                                         &request_id, target, kind, &requester_name,
                                     ).await;
                                     sink.send(encode(&reply)).await?;
+                                }
+                                Ok(AgentMessage::UserLogin { request_id, username, password, totp }) => {
+                                    let (reply, account) = client_login(&st, device_uuid, &ip, &username, &password, totp.as_deref()).await;
+                                    sink.send(encode(&ServerMessage::LoginResult {
+                                        request_id, ok: account.is_some(), error: reply, account: account.clone(),
+                                    })).await?;
+                                    if account.is_some() {
+                                        sink.send(encode(&ServerMessage::AccountState { account })).await?;
+                                    }
+                                }
+                                Ok(AgentMessage::UserLogout) => {
+                                    if let Some((uid, _)) = account_for_device(&st.db, device_uuid).await {
+                                        audit::log(&st.db, Some(uid), Some(device_uuid), "client_logout", json!({})).await;
+                                    }
+                                    sqlx::query("DELETE FROM client_logins WHERE device_uuid = $1")
+                                        .bind(device_uuid).execute(&st.db).await?;
+                                    sink.send(encode(&ServerMessage::AccountState { account: None })).await?;
+                                }
+                                Ok(AgentMessage::ListDevices { request_id }) => {
+                                    let devices = devices_for(&st, device_uuid).await.unwrap_or_default();
+                                    sink.send(encode(&ServerMessage::DeviceList { request_id, devices })).await?;
                                 }
                                 Ok(AgentMessage::SessionEvent { session_id, event, method, peer_name }) => {
                                     let action = match event {
@@ -434,11 +458,14 @@ async fn broker_session(
     if requester_kind != ClientKind::Full {
         return fail("Nur Full-Clients können Support geben");
     }
+    let Some((user_id, account)) = account_for_device(&st.db, requester_uuid).await else {
+        return fail("Bitte zuerst im Lifeline-Client mit deinem Konto anmelden");
+    };
     if target == requester_id {
         return fail("Das ist die eigene ID");
     }
-    let row: Option<(Vec<u8>, String, Option<String>, Vec<String>, String)> = match sqlx::query_as(
-        "SELECT public_key, hostname, name, capabilities, agent_version FROM devices WHERE device_id = $1",
+    let row: Option<(Vec<u8>, String, Option<String>, Vec<String>, String, Option<Uuid>)> = match sqlx::query_as(
+        "SELECT public_key, hostname, name, capabilities, agent_version, device_group_id FROM devices WHERE device_id = $1",
     )
     .bind(target.0 as i32)
     .fetch_optional(&st.db)
@@ -447,7 +474,7 @@ async fn broker_session(
         Ok(r) => r,
         Err(_) => return fail("Interner Fehler"),
     };
-    let Some((target_key, hostname, alias, caps, version)) = row else {
+    let Some((target_key, hostname, alias, caps, version, target_group)) = row else {
         return fail("Unbekannte ID");
     };
     if !caps.iter().any(|c| c == lifeline_protocol::CAP_SESSIONS) {
@@ -465,13 +492,27 @@ async fn broker_session(
             Err(_) => return fail("Interner Fehler"),
         };
 
+    // Rechte: Direktzugriff nach Gruppenrechten; mit Passwort/Zustimmung des Hosts
+    // volle Rechte (außer Rolle „Nur ansehen“).
+    let group_rights = rights_for(&st.db, user_id, &account.role, target_group).await;
+    let rights = match kind {
+        SessionKind::Account => {
+            if !group_rights.control {
+                return fail("Dein Konto darf dieses Gerät nicht direkt steuern – bitte Passwort oder Anfrage verwenden");
+            }
+            group_rights
+        }
+        _ if account.role == "viewer" => Rights::view_only(),
+        _ => Rights::all(),
+    };
+
     let session_id = auth::random_token(16);
     let viewer_token = auth::random_token(24);
     let host_token = auth::random_token(24);
     st.relay.create(&session_id, &viewer_token, &host_token);
 
-    let name = requester_name.trim();
-    let name = if name.is_empty() { "Supporter" } else { name };
+    let _ = requester_name; // Name kommt jetzt verlässlich aus dem Konto
+    let name = if account.display_name.trim().is_empty() { account.username.as_str() } else { account.display_name.trim() };
     let offered = st.hub.send(
         target.0 as i32,
         ServerMessage::SessionOffer {
@@ -481,6 +522,8 @@ async fn broker_session(
             peer_id: requester_id,
             peer_name: name.chars().take(80).collect(),
             peer_public_key: B64.encode(&requester_key),
+            account: Some(account.clone()),
+            rights,
         },
     );
     if !offered {
@@ -488,7 +531,7 @@ async fn broker_session(
     }
 
     let display = alias.unwrap_or(hostname);
-    audit::log(&st.db, None, Some(requester_uuid), "session_requested", json!({
+    audit::log(&st.db, Some(user_id), Some(requester_uuid), "session_requested", json!({
         "target": display, "target_id": target.0, "kind": kind, "supporter": name,
     })).await;
 
@@ -499,4 +542,144 @@ async fn broker_session(
         peer_name: display,
         peer_public_key: B64.encode(&target_key),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Konto-Anmeldung im Full-Client
+// ---------------------------------------------------------------------------
+
+const CLIENT_LOGIN_DAYS: i32 = 7;
+
+async fn account_for_device(db: &PgPool, device_uuid: Uuid) -> Option<(Uuid, AccountInfo)> {
+    let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT u.id, u.username, u.display_name, u.role
+         FROM client_logins l JOIN users u ON u.id = l.user_id
+         WHERE l.device_uuid = $1 AND l.expires_at > now() AND NOT u.disabled",
+    )
+    .bind(device_uuid)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    row.map(|(id, username, display_name, role)| (id, AccountInfo { username, display_name, role }))
+}
+
+async fn client_login(
+    st: &AppState,
+    device_uuid: Uuid,
+    ip: &str,
+    username: &str,
+    password: &str,
+    totp: Option<&str>,
+) -> (Option<String>, Option<AccountInfo>) {
+    let username = username.trim().to_lowercase();
+    let key = format!("client:{username}");
+    if st.login_limiter.is_locked(&key) {
+        return (Some("Zu viele Fehlversuche – bitte später erneut versuchen".into()), None);
+    }
+    let row: Option<(Uuid, String, String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT id, password_hash, display_name, role, totp_secret, disabled FROM users WHERE username = $1",
+    )
+    .bind(&username)
+    .fetch_optional(&st.db)
+    .await
+    .ok()
+    .flatten();
+    let Some((user_id, hash, display_name, role, totp_secret, disabled)) = row else {
+        let _ = auth::hash_password(password);
+        st.login_limiter.fail(&key);
+        return (Some("Benutzername oder Passwort falsch".into()), None);
+    };
+    if disabled || !auth::verify_password(password, &hash) {
+        st.login_limiter.fail(&key);
+        audit::log(&st.db, Some(user_id), Some(device_uuid), "client_login_failed", json!({ "ip": ip })).await;
+        return (Some("Benutzername oder Passwort falsch".into()), None);
+    }
+    if let Some(secret) = totp_secret {
+        match totp.filter(|c| !c.trim().is_empty()) {
+            None => return (Some("totp_required".into()), None),
+            Some(code) if !auth::totp_valid(&secret, code) => {
+                st.login_limiter.fail(&key);
+                return (Some("2FA-Code falsch".into()), None);
+            }
+            Some(_) => {}
+        }
+    }
+    st.login_limiter.reset(&key);
+    let saved = sqlx::query(
+        "INSERT INTO client_logins (device_uuid, user_id, expires_at)
+         VALUES ($1, $2, now() + make_interval(days => $3))
+         ON CONFLICT (device_uuid) DO UPDATE SET user_id = EXCLUDED.user_id,
+             created_at = now(), expires_at = EXCLUDED.expires_at",
+    )
+    .bind(device_uuid)
+    .bind(user_id)
+    .bind(CLIENT_LOGIN_DAYS)
+    .execute(&st.db)
+    .await;
+    if saved.is_err() {
+        return (Some("Interner Fehler".into()), None);
+    }
+    audit::log(&st.db, Some(user_id), Some(device_uuid), "client_login", json!({ "ip": ip })).await;
+    (None, Some(AccountInfo { username, display_name, role }))
+}
+
+async fn rights_for(db: &PgPool, user_id: Uuid, role: &str, device_group: Option<Uuid>) -> Rights {
+    if role == "admin" {
+        return Rights::all();
+    }
+    let Some(group) = device_group else { return Rights::default() };
+    let row: Option<(Option<bool>, Option<bool>, Option<bool>, Option<bool>)> = sqlx::query_as(
+        "SELECT bool_or(gp.can_view), bool_or(gp.can_control), bool_or(gp.can_terminal), bool_or(gp.can_files)
+         FROM group_permissions gp JOIN user_group_members m ON m.group_id = gp.user_group_id
+         WHERE m.user_id = $1 AND gp.device_group_id = $2",
+    )
+    .bind(user_id)
+    .bind(group)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let Some((v, c, t, f)) = row else { return Rights::default() };
+    let viewer = role == "viewer";
+    Rights {
+        view: v.unwrap_or(false),
+        control: c.unwrap_or(false) && !viewer,
+        terminal: t.unwrap_or(false) && !viewer,
+        files: f.unwrap_or(false) && !viewer,
+    }
+}
+
+async fn devices_for(st: &AppState, requester_uuid: Uuid) -> anyhow::Result<Vec<RemoteDevice>> {
+    let Some((user_id, account)) = account_for_device(&st.db, requester_uuid).await else {
+        return Ok(Vec::new());
+    };
+    let is_admin = account.role == "admin";
+    let rows: Vec<(i32, Option<String>, String, Option<String>, bool, String, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT d.device_id, d.name, d.hostname, g.name, d.online, d.os, d.client_kind, d.device_group_id
+         FROM devices d LEFT JOIN device_groups g ON g.id = d.device_group_id
+         WHERE d.id <> $1 AND ($2 OR d.device_group_id IN (
+            SELECT gp.device_group_id FROM group_permissions gp
+            JOIN user_group_members m ON m.group_id = gp.user_group_id
+            WHERE m.user_id = $3 AND gp.can_view))
+         ORDER BY d.online DESC, COALESCE(d.name, d.hostname)",
+    )
+    .bind(requester_uuid)
+    .bind(is_admin)
+    .bind(user_id)
+    .fetch_all(&st.db)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (num, name, hostname, group, online, os, kind, group_id) in rows {
+        out.push(RemoteDevice {
+            device_id: DeviceId(num as u32),
+            name: name.unwrap_or(hostname),
+            group,
+            online,
+            os,
+            client_kind: ClientKind::parse(&kind).unwrap_or(ClientKind::Host),
+            rights: rights_for(&st.db, user_id, &account.role, group_id).await,
+        });
+    }
+    Ok(out)
 }
