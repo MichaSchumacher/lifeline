@@ -1,0 +1,200 @@
+//! Lokale Schnittstelle zwischen Agent-App und Dienst.
+//! macOS/Linux: Unix-Socket im Konfigurationsordner. Windows: Named Pipe.
+
+use std::{path::Path, sync::Arc};
+
+use lifeline_protocol::local::{Request, Response};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+
+use crate::state::AgentState;
+
+fn handle_request(state: &AgentState, req: Request) -> Response {
+    let result = match req {
+        Request::Status => Ok(()),
+        Request::RotatePassword => state.rotate_password(),
+        Request::Reload => state.reload(),
+    };
+    match result {
+        Ok(()) => Response { ok: true, error: None, status: Some(state.status()) },
+        Err(e) => Response { ok: false, error: Some(format!("{e:#}")), status: Some(state.status()) },
+    }
+}
+
+async fn serve_conn<S>(state: Arc<AgentState>, stream: S)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (read, mut write) = tokio::io::split(stream);
+    let mut lines = BufReader::new(read).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let resp = match serde_json::from_str::<Request>(&line) {
+            Ok(req) => handle_request(&state, req),
+            Err(e) => Response { ok: false, error: Some(format!("Ungültige Anfrage: {e}")), status: None },
+        };
+        let mut out = serde_json::to_string(&resp).unwrap_or_default();
+        out.push('\n');
+        if write.write_all(out.as_bytes()).await.is_err() {
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unix
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+pub fn socket_path(dir: &Path) -> std::path::PathBuf {
+    dir.join(lifeline_protocol::local::SOCKET_NAME)
+}
+
+#[cfg(unix)]
+pub async fn serve(state: Arc<AgentState>) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::net::UnixListener;
+
+    let path = socket_path(&state.dir);
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)?;
+
+    if crate::state::is_privileged() {
+        // Lesbar für angemeldete Benutzer (Gruppe staff bzw. users), nicht für Dienstkonten.
+        let gid = admin_ui_group();
+        // SAFETY: Pfad ist ein gültiger C-String, chown ändert nur die Gruppe.
+        if let (Some(gid), Ok(c)) = (gid, std::ffi::CString::new(path.as_os_str().as_encoded_bytes())) {
+            unsafe { libc::chown(c.as_ptr(), u32::MAX, gid) };
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660))?;
+        } else {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))?;
+        }
+    } else {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    tracing::info!("Lokale Schnittstelle: {}", path.display());
+
+    loop {
+        let (stream, _) = listener.accept().await?;
+        tokio::spawn(serve_conn(state.clone(), stream));
+    }
+}
+
+#[cfg(unix)]
+fn admin_ui_group() -> Option<libc::gid_t> {
+    let name = if cfg!(target_os = "macos") { "staff" } else { "users" };
+    let c = std::ffi::CString::new(name).ok()?;
+    // SAFETY: getgrnam liefert einen Zeiger auf statischen Speicher oder NULL.
+    let grp = unsafe { libc::getgrnam(c.as_ptr()) };
+    if grp.is_null() {
+        None
+    } else {
+        Some(unsafe { (*grp).gr_gid })
+    }
+}
+
+/// Sendet eine Anfrage an einen laufenden Dienst (z. B. Reload nach CLI-Änderung).
+#[cfg(unix)]
+pub async fn request(dir: &Path, req: &Request) -> anyhow::Result<Response> {
+    let stream = tokio::net::UnixStream::connect(socket_path(dir)).await?;
+    exchange(stream, req).await
+}
+
+// ---------------------------------------------------------------------------
+// Windows
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+pub async fn serve(state: Arc<AgentState>) -> anyhow::Result<()> {
+    use lifeline_protocol::local::PIPE_NAME;
+
+    let sa = pipe_security()?;
+    let mut server = create_pipe(&sa, true)?;
+    tracing::info!("Lokale Schnittstelle: {PIPE_NAME}");
+    loop {
+        server.connect().await?;
+        let client = server;
+        server = create_pipe(&sa, false)?;
+        tokio::spawn(serve_conn(state.clone(), client));
+    }
+}
+
+/// Zugriff: System und Administratoren voll, interaktiv angemeldete Benutzer
+/// lesen/schreiben (damit die App den Dienst erreicht), sonst niemand.
+#[cfg(windows)]
+struct PipeSecurity(windows_sys::Win32::Security::SECURITY_ATTRIBUTES);
+
+#[cfg(windows)]
+unsafe impl Send for PipeSecurity {}
+#[cfg(windows)]
+unsafe impl Sync for PipeSecurity {}
+
+#[cfg(windows)]
+fn pipe_security() -> anyhow::Result<PipeSecurity> {
+    use windows_sys::Win32::Security::{
+        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+        PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+    };
+    let sddl: Vec<u16> = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)\0".encode_utf16().collect();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: sddl ist nullterminiert; sd wird von Windows allokiert und bewusst
+    // nie freigegeben (lebt so lange wie der Dienst).
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut())
+    };
+    if ok == 0 {
+        anyhow::bail!("Sicherheitsbeschreibung für Named Pipe fehlgeschlagen");
+    }
+    Ok(PipeSecurity(SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    }))
+}
+
+#[cfg(windows)]
+fn create_pipe(
+    sa: &PipeSecurity,
+    first: bool,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let mut attrs = sa.0;
+    // SAFETY: attrs zeigt auf gültige SECURITY_ATTRIBUTES für die Dauer des Aufrufs.
+    unsafe {
+        ServerOptions::new()
+            .first_pipe_instance(first)
+            .create_with_security_attributes_raw(
+                lifeline_protocol::local::PIPE_NAME,
+                &mut attrs as *mut _ as *mut std::ffi::c_void,
+            )
+    }
+}
+
+#[cfg(windows)]
+pub async fn request(_dir: &Path, req: &Request) -> anyhow::Result<Response> {
+    let client = tokio::net::windows::named_pipe::ClientOptions::new()
+        .open(lifeline_protocol::local::PIPE_NAME)?;
+    exchange(client, req).await
+}
+
+async fn exchange<S>(stream: S, req: &Request) -> anyhow::Result<Response>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (read, mut write) = tokio::io::split(stream);
+    let mut line = serde_json::to_string(req)?;
+    line.push('\n');
+    write.write_all(line.as_bytes()).await?;
+    let mut lines = BufReader::new(read).lines();
+    let resp = lines
+        .next_line()
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Dienst hat nicht geantwortet"))?;
+    Ok(serde_json::from_str(&resp)?)
+}
+
+/// Informiert einen laufenden Dienst, dass sich die Konfiguration geändert hat.
+pub async fn notify_reload(dir: &Path) {
+    match request(dir, &Request::Reload).await {
+        Ok(_) => println!("Laufender Dienst wurde informiert."),
+        Err(_) => println!("(Kein laufender Dienst gefunden – Änderung gilt beim nächsten Start.)"),
+    }
+}

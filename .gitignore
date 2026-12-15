@@ -1,0 +1,6 @@
+/target
+deploy/.env
+*.tmp
+.DS_Store
+.localtest/
+dist/

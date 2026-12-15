@@ -1,0 +1,42 @@
+# Lifeline-Server hinter Nginx Proxy Manager
+#
+# NPM leitet https://<deine-domain> auf http://<LXC-IP>:8080 weiter
+# (Websockets Support AN). Siehe README.md, Abschnitt "Nginx Proxy Manager".
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lifeline
+      POSTGRES_USER: lifeline
+      POSTGRES_PASSWORD: ${LL_DB_PASSWORD:?LL_DB_PASSWORD in .env setzen}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lifeline -d lifeline"]
+      interval: 5s
+      retries: 10
+
+  server:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      LL_DATABASE_URL: postgres://lifeline:${LL_DB_PASSWORD}@db:5432/lifeline
+      LL_PUBLIC_URL: ${LL_PUBLIC_URL:?LL_PUBLIC_URL in .env setzen}
+      LL_TRUST_PROXY: "true"
+      LL_ADMIN_USER: ${LL_ADMIN_USER:-admin}
+      LL_ADMIN_PASSWORD: ${LL_ADMIN_PASSWORD:-}
+      RUST_LOG: ${RUST_LOG:-info,sqlx=warn}
+    ports:
+      # Nur für NPM erreichbar machen. Läuft NPM auf demselben Host,
+      # kannst du auf "127.0.0.1:8080:8080" einschränken.
+      - "8080:8080"
+
+volumes:
+  db:

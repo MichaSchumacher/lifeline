@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lifeline</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <meta name="theme-color" content="#0B1E36">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <form id="login-form" class="card">
+      <div class="brand-login"><img src="/favicon.svg" alt="" width="56" height="56">
+        <div><h1>Lifeline</h1><p class="tagline">Remote Support</p></div></div>
+      <label>Benutzername<input name="username" autocomplete="username" required></label>
+      <label>Passwort<input name="password" type="password" autocomplete="current-password" required></label>
+      <label id="totp-row" class="hidden">2FA-Code<input name="totp" inputmode="numeric" autocomplete="one-time-code"></label>
+      <p id="login-error" class="error"></p>
+      <button type="submit">Anmelden</button>
+    </form>
+  </div>
+
+  <div id="app" class="hidden">
+    <header>
+      <a class="brand" href="#devices"><img src="/favicon.svg" alt="" width="28" height="28"><span>Lifeline</span></a>
+      <nav id="nav"></nav>
+      <span class="spacer"></span>
+      <span id="whoami" class="muted"></span>
+      <button id="logout" class="ghost">Abmelden</button>
+    </header>
+    <main id="view"></main>
+  </div>
+
+  <div id="dialog-backdrop" class="backdrop hidden"><div id="dialog" class="card dialog"></div></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

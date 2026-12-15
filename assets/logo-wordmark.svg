@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 240" role="img" aria-label="Lifeline Remote Support">
+  <title>Lifeline – Remote Support</title>
+  <g transform="translate(20 20) scale(0.390625)">
+    <rect width="512" height="512" rx="114" fill="#0B1E36"/>
+    <path d="M120 276 H186 L222 168 L284 372 L320 276 H392"
+          fill="none" stroke="#35E0A8" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="108" cy="276" r="44" fill="#35E0A8"/>
+    <circle cx="108" cy="276" r="17" fill="#0B1E36"/>
+    <circle cx="404" cy="276" r="44" fill="#35E0A8"/>
+    <circle cx="404" cy="276" r="17" fill="#0B1E36"/>
+  </g>
+  <text x="252" y="132" font-family="-apple-system, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif"
+        font-size="96" font-weight="700" letter-spacing="-2" fill="#0B1E36">Lifeline</text>
+  <text x="256" y="186" font-family="-apple-system, 'SF Pro Text', 'Segoe UI', Inter, Helvetica, Arial, sans-serif"
+        font-size="34" font-weight="500" letter-spacing="6" fill="#1B9E78">REMOTE SUPPORT</text>
+</svg>

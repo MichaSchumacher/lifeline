@@ -1,0 +1,298 @@
+//! Lifeline-Client (Host- bzw. Full-Variante): Hintergrunddienst + Kommandozeile.
+
+mod config;
+mod ipc;
+mod lan;
+mod secrets;
+mod service;
+mod state;
+mod sysinfo_collect;
+mod wan;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+use lifeline_protocol::{EnrollRequest, EnrollResponse};
+use tracing_subscriber::EnvFilter;
+
+use crate::{config::AgentConfig, secrets::Secrets, state::AgentState};
+
+#[derive(Parser)]
+#[command(name = "lifeline", version, about = "Lifeline Remote-Support-Agent")]
+struct Cli {
+    /// Konfigurationsordner (Standard: systemweiter Ordner)
+    #[arg(long, global = true)]
+    config_dir: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Gerät am Server registrieren
+    Enroll {
+        /// Server-Adresse, z. B. https://remote.example.de
+        #[arg(long)]
+        server: String,
+        /// Registrierungs-Token aus der Admin-Oberfläche
+        #[arg(long)]
+        token: String,
+    },
+    /// Agent im Vordergrund starten (als Dienst: `lifeline service install`)
+    Run,
+    /// ID, Passwort-Status, Server und Einstellungen anzeigen
+    Status,
+    /// LAN-Modus ein- oder ausschalten
+    Lan {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Geräte-Passwörter verwalten
+    Password {
+        #[command(subcommand)]
+        action: PasswordCmd,
+    },
+    /// Lifeline-Geräte im lokalen Netz suchen (mDNS/Bonjour)
+    Discover {
+        /// Suchdauer in Sekunden
+        #[arg(long, default_value_t = 3)]
+        seconds: u64,
+    },
+    /// Hintergrunddienst installieren oder entfernen
+    Service {
+        #[command(subcommand)]
+        action: ServiceCmd,
+    },
+    /// Einstieg für den Windows-Dienst (intern)
+    #[command(hide = true)]
+    ServiceRun,
+}
+
+#[derive(Subcommand)]
+enum PasswordCmd {
+    /// Neues rotierendes Passwort erzeugen
+    Rotate,
+    /// Festes Gerätepasswort setzen (für unbeaufsichtigten Zugriff)
+    Set {
+        /// Passwort aus Datei lesen (wird danach gelöscht). Ohne: Eingabe im Terminal.
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+    },
+    /// Festes Gerätepasswort entfernen
+    Clear,
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    Install,
+    Uninstall {
+        /// Auch Konfiguration, Geräteschlüssel und Passwörter löschen
+        #[arg(long)]
+        purge: bool,
+    },
+}
+
+fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .init();
+
+    // TLS-Backend festlegen (ring), bevor irgendeine Verbindung aufgebaut wird.
+    #[allow(deprecated)] // ring reicht hier; Post-Quantum-Kryptografie kommt mit aws-lc-rs später
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let cli = Cli::parse();
+    let dir = cli.config_dir.clone().unwrap_or_else(config::default_dir);
+    // Absoluten Pfad verwenden, damit App und Dienst denselben Ordner meinen
+    let _ = std::fs::create_dir_all(&dir);
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+
+    if let Command::ServiceRun = cli.command {
+        #[cfg(windows)]
+        return service::windows_entry::run();
+        #[cfg(not(windows))]
+        anyhow::bail!("service-run gibt es nur unter Windows");
+    }
+
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async_main(cli.command, dir))
+}
+
+/// Startet Dienst-Funktionen: lokale Schnittstelle + WAN-Verbindung.
+pub async fn run_agent(dir: PathBuf) -> anyhow::Result<()> {
+    let state = AgentState::load(dir)?;
+    let st = state.status();
+    tracing::info!(
+        "Lifeline {} ({}) – ID {}",
+        st.version,
+        st.build_kind.as_str(),
+        st.device_id.map(|i| i.to_string()).unwrap_or_else(|| "nicht registriert".into())
+    );
+    tokio::select! {
+        r = ipc::serve(state.clone()) => r.context("Lokale Schnittstelle beendet"),
+        r = wan::run_forever(state.clone()) => r,
+        r = lan::run(state.clone()) => r.context("LAN-Modus beendet"),
+    }
+}
+
+async fn async_main(command: Command, dir: PathBuf) -> anyhow::Result<()> {
+    match command {
+        Command::Enroll { server, token } => enroll(&dir, &server, &token).await,
+        Command::Run => run_agent(dir).await,
+        Command::Status => {
+            let cfg = AgentConfig::load_or_create(&dir)?;
+            let secrets = Secrets::load_or_create(&dir)?;
+            println!("Variante:      {}", sysinfo_collect::build_kind().as_str());
+            println!("Geräte-ID:     {}", cfg.device_id.map(|i| i.to_string()).unwrap_or_else(|| "noch nicht registriert".into()));
+            println!("Typ:           {}", cfg.client_kind.map(|k| k.as_str()).unwrap_or("–"));
+            println!("Server:        {}", cfg.server_url.as_deref().unwrap_or("–"));
+            println!("Passwort:      {}", secrets.rotating);
+            println!("Festes PW:     {}", if secrets.fixed_hash.is_some() { "gesetzt" } else { "–" });
+            println!("LAN-Modus:     {}", if cfg.lan.enabled { format!("an, Port {}", cfg.lan.port) } else { "aus".into() });
+            if cfg.lan.enabled {
+                println!("LAN-Adressen:  {}", sysinfo_collect::lan_addresses().join(", "));
+            }
+            println!("Konfiguration: {}", dir.display());
+            Ok(())
+        }
+        Command::Lan { state, port } => {
+            let mut cfg = AgentConfig::load_or_create(&dir)?;
+            cfg.lan.enabled = state == "on";
+            if let Some(p) = port {
+                cfg.lan.port = p;
+            }
+            cfg.save(&dir)?;
+            println!("LAN-Modus {}.", if cfg.lan.enabled { "aktiviert" } else { "deaktiviert" });
+            ipc::notify_reload(&dir).await;
+            Ok(())
+        }
+        Command::Password { action } => password(&dir, action).await,
+        Command::Discover { seconds } => {
+            println!("Suche {seconds} s nach Lifeline-Geräten im LAN …");
+            let found = lan::discover(seconds).await?;
+            if found.is_empty() {
+                println!("Keine Geräte gefunden. (LAN-Modus am Zielgerät an? Gleiches Netz/VLAN?)");
+            }
+            for f in found {
+                let id = f.id.parse::<u32>().map(|n| lifeline_protocol::DeviceId(n).to_string()).unwrap_or(f.id.clone());
+                let check = match &f.hello {
+                    Some(h) if h.device_id.0.to_string() == f.id => "✓ erreichbar".to_string(),
+                    Some(_) => "⚠ Antwort passt nicht zur Ankündigung".to_string(),
+                    None => "✗ nicht erreichbar (Firewall?)".to_string(),
+                };
+                println!("  {id}  {:<24} {:<5} {}:{}  {check}", f.name, f.kind, f.addrs.join(", "), f.port);
+            }
+            Ok(())
+        }
+        Command::Service { action } => match action {
+            ServiceCmd::Install => service::install(),
+            ServiceCmd::Uninstall { purge } => service::uninstall(purge),
+        },
+        Command::ServiceRun => unreachable!(),
+    }
+}
+
+async fn password(dir: &Path, action: PasswordCmd) -> anyhow::Result<()> {
+    // Rotieren über den laufenden Dienst, sonst direkt in der Datei
+    if let PasswordCmd::Rotate = action {
+        if let Ok(resp) = ipc::request(dir, &lifeline_protocol::local::Request::RotatePassword).await {
+            if let Some(st) = resp.status {
+                println!("Neues Passwort: {}", st.password);
+                return Ok(());
+            }
+        }
+    }
+
+    let mut secrets = Secrets::load_or_create(dir)?;
+    match action {
+        PasswordCmd::Rotate => {
+            secrets.rotate();
+            secrets.save(dir)?;
+            println!("Neues Passwort: {}", secrets.rotating);
+        }
+        PasswordCmd::Set { from_file } => {
+            let pw = match from_file {
+                Some(path) => {
+                    let pw = std::fs::read_to_string(&path)
+                        .with_context(|| format!("{} nicht lesbar", path.display()))?;
+                    let _ = std::fs::remove_file(&path);
+                    pw.trim_end_matches(['\r', '\n']).to_string()
+                }
+                None => {
+                    eprint!("Festes Passwort (min. {} Zeichen): ", secrets::FIXED_MIN_LEN);
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line)?;
+                    line.trim_end_matches(['\r', '\n']).to_string()
+                }
+            };
+            secrets.set_fixed(&pw)?;
+            secrets.save(dir)?;
+            println!("Festes Passwort gesetzt.");
+            ipc::notify_reload(dir).await;
+        }
+        PasswordCmd::Clear => {
+            secrets.clear_fixed();
+            secrets.save(dir)?;
+            println!("Festes Passwort entfernt.");
+            ipc::notify_reload(dir).await;
+        }
+    }
+    Ok(())
+}
+
+async fn enroll(dir: &Path, server: &str, token: &str) -> anyhow::Result<()> {
+    let server = server.trim().trim_end_matches('/').to_string();
+    if !(server.starts_with("https://") || server.starts_with("http://")) {
+        anyhow::bail!("Server-Adresse muss mit https:// beginnen");
+    }
+    if server.starts_with("http://") {
+        eprintln!("Warnung: unverschlüsselte Verbindung – nur zum Testen im LAN verwenden!");
+    }
+
+    let mut cfg = AgentConfig::load_or_create(dir)?;
+    let req = EnrollRequest {
+        token: token.trim().to_string(),
+        public_key: cfg.public_key_b64()?,
+        info: sysinfo_collect::collect(&cfg),
+    };
+
+    let res = reqwest::Client::new()
+        .post(format!("{server}/api/agent/enroll"))
+        .json(&req)
+        .send()
+        .await
+        .context("Server nicht erreichbar")?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let body: serde_json::Value = res.json().await.unwrap_or_default();
+        anyhow::bail!(
+            "Registrierung fehlgeschlagen ({status}): {}",
+            body["error"].as_str().unwrap_or("unbekannter Fehler")
+        );
+    }
+
+    let res: EnrollResponse = res.json().await.context("Antwort des Servers ungültig")?;
+    cfg.server_url = Some(server);
+    cfg.device_id = Some(res.device_id);
+    cfg.client_kind = Some(res.client_kind);
+    cfg.save(dir)?;
+    Secrets::load_or_create(dir)?;
+
+    println!("Registriert!");
+    println!("  Geräte-ID: {}", res.device_id);
+    println!("  Typ:       {}", res.client_kind.as_str());
+    if let Some(g) = res.device_group {
+        println!("  Gruppe:    {g}");
+    }
+    if res.client_kind != sysinfo_collect::build_kind() {
+        println!("  Hinweis: Diese Installation ist die {}-Variante; der Server erwartet {}.",
+            sysinfo_collect::build_kind().as_str(), res.client_kind.as_str());
+    }
+    ipc::notify_reload(dir).await;
+    Ok(())
+}

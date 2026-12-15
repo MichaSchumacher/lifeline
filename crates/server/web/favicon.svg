@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Lifeline">
+  <title>Lifeline</title>
+  <rect width="512" height="512" rx="114" fill="#0B1E36"/>
+  <path d="M120 276 H186 L222 168 L284 372 L320 276 H392"
+        fill="none" stroke="#35E0A8" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="108" cy="276" r="44" fill="#35E0A8"/>
+  <circle cx="108" cy="276" r="17" fill="#0B1E36"/>
+  <circle cx="404" cy="276" r="44" fill="#35E0A8"/>
+  <circle cx="404" cy="276" r="17" fill="#0B1E36"/>
+</svg>

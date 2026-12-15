@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lifeline</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header data-tauri-drag-region>
+    <img src="logo.svg" alt="" width="30" height="30" data-tauri-drag-region>
+    <div class="title" data-tauri-drag-region>Lifeline<span>Remote Support</span></div>
+    <span id="conn" class="pill">…</span>
+  </header>
+
+  <main>
+    <div id="no-service" class="card warn hidden">
+      <strong>Der Lifeline-Dienst läuft nicht.</strong>
+      <p>Installiere ihn mit <code>sudo lifeline service install</code> oder starte den Test über <code>scripts/test-local.command</code>.</p>
+    </div>
+
+    <section id="enroll-card" class="card hidden">
+      <h2>Mit Server verbinden</h2>
+      <p class="muted">Den Registrierungs-Token bekommst du von deinem Administrator.</p>
+      <form id="enroll-form">
+        <label>Server<input name="server" placeholder="https://remote.example.de" required></label>
+        <label>Token<input name="token" placeholder="ll_…" required autocomplete="off"></label>
+        <button type="submit" class="primary">Registrieren</button>
+      </form>
+    </section>
+
+    <section class="card id-card">
+      <div class="label">Deine ID</div>
+      <div class="big mono" id="device-id">–</div>
+      <button class="icon" id="copy-id" title="ID kopieren" aria-label="ID kopieren">⧉</button>
+    </section>
+
+    <section class="card pw-card">
+      <div class="label">Passwort</div>
+      <div class="big mono" id="password">••••••••••</div>
+      <div class="pw-actions">
+        <button class="icon" id="toggle-pw" title="Anzeigen" aria-label="Passwort anzeigen">◉</button>
+        <button class="icon" id="copy-pw" title="Passwort kopieren" aria-label="Passwort kopieren">⧉</button>
+        <button class="ghost small" id="rotate">Neues Passwort</button>
+      </div>
+      <p class="muted small-text">Ändert sich automatisch nach jeder Sitzung.</p>
+    </section>
+
+    <details class="card settings" id="settings">
+      <summary>Einstellungen <span id="lock" class="muted small-text"></span></summary>
+
+      <div class="row">
+        <div>
+          <strong>LAN-Modus</strong>
+          <div class="muted small-text" id="lan-info">Direkte Verbindungen im lokalen Netz</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="lan-toggle"><span></span></label>
+      </div>
+
+      <div class="row">
+        <div>
+          <strong>Beim Anmelden starten</strong>
+          <div class="muted small-text">Lifeline-Fenster automatisch in der Menüleiste</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="autostart-toggle"><span></span></label>
+      </div>
+
+      <div class="row column">
+        <div class="row-head">
+          <div>
+            <strong>Festes Passwort</strong>
+            <div class="muted small-text" id="fixed-info">Für unbeaufsichtigten Zugriff</div>
+          </div>
+          <div class="btns">
+            <button class="ghost small" id="fixed-set">Festlegen</button>
+            <button class="danger small hidden" id="fixed-clear">Entfernen</button>
+          </div>
+        </div>
+        <form id="fixed-form" class="hidden">
+          <label>Neues festes Passwort (min. 10 Zeichen)<input type="password" name="pw" minlength="10" required autocomplete="new-password"></label>
+          <label>Wiederholen<input type="password" name="pw2" minlength="10" required autocomplete="new-password"></label>
+          <div class="btns end">
+            <button type="button" class="ghost small" id="fixed-cancel">Abbrechen</button>
+            <button type="submit" class="primary small">Speichern</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="row column">
+        <strong>Server</strong>
+        <div class="muted small-text mono" id="server">–</div>
+      </div>
+    </details>
+
+    <p id="error" class="error" role="alert"></p>
+  </main>
+
+  <footer class="muted small-text" id="footer"></footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

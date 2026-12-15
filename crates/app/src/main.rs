@@ -1,0 +1,285 @@
+//! Lifeline-App: Fenster mit ID/Passwort + Menüleisten-Icon.
+//! Die eigentliche Arbeit macht der Hintergrunddienst; die App ist nur Oberfläche.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod local;
+
+use std::{process::Command, time::Duration};
+
+use lifeline_protocol::local::{Request, Status};
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::TrayIconBuilder,
+    AppHandle, Manager, WindowEvent,
+};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+// ---------------------------------------------------------------------------
+// Befehle für die Oberfläche
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn status() -> Result<Status, String> {
+    local::request(Request::Status).await
+}
+
+#[tauri::command]
+async fn rotate_password() -> Result<Status, String> {
+    local::request(Request::RotatePassword).await
+}
+
+#[tauri::command]
+async fn set_lan(enabled: bool) -> Result<Status, String> {
+    let st = local::request(Request::Status).await?;
+    run_cli(&st, &["lan", if enabled { "on" } else { "off" }])?;
+    local::request(Request::Status).await
+}
+
+#[tauri::command]
+async fn set_fixed_password(password: String) -> Result<Status, String> {
+    if password.chars().count() < 10 {
+        return Err("Das feste Passwort muss mindestens 10 Zeichen haben".into());
+    }
+    let st = local::request(Request::Status).await?;
+
+    // Passwort nicht auf der Kommandozeile übergeben (wäre in der Prozessliste sichtbar),
+    // sondern über eine nur für uns lesbare Datei, die die CLI danach löscht.
+    let path = std::env::temp_dir().join(format!("lifeline-pw-{}", std::process::id()));
+    write_private(&path, &password).map_err(|e| format!("Temporäre Datei: {e}"))?;
+    let path_str = path.display().to_string();
+    let result = run_cli(&st, &["password", "set", "--from-file", &path_str]);
+    let _ = std::fs::remove_file(&path);
+    result?;
+    local::request(Request::Status).await
+}
+
+#[tauri::command]
+async fn clear_fixed_password() -> Result<Status, String> {
+    let st = local::request(Request::Status).await?;
+    run_cli(&st, &["password", "clear"])?;
+    local::request(Request::Status).await
+}
+
+#[tauri::command]
+async fn enroll(server: String, token: String) -> Result<Status, String> {
+    let st = local::request(Request::Status).await?;
+    run_cli(&st, &["enroll", "--server", server.trim(), "--token", token.trim()])?;
+    local::request(Request::Status).await
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let al = app.autolaunch();
+    let result = if enabled { al.enable() } else { al.disable() };
+    result.map_err(|e| e.to_string())?;
+    al.is_enabled().map_err(|e| e.to_string())
+}
+
+fn write_private(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(content.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, content)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Admin-Aktionen über die Lifeline-Kommandozeile
+// ---------------------------------------------------------------------------
+
+/// Führt die Lifeline-CLI aus. Läuft der Dienst mit Systemrechten, wird vorher
+/// nach dem Admin-Passwort gefragt (macOS-Dialog, polkit bzw. UAC).
+fn run_cli(st: &Status, args: &[&str]) -> Result<(), String> {
+    let mut full: Vec<String> = vec!["--config-dir".into(), st.config_dir.clone()];
+    full.extend(args.iter().map(|s| s.to_string()));
+
+    let output = if st.privileged {
+        elevated(&st.cli_path, &full)?
+    } else {
+        Command::new(&st.cli_path)
+            .args(&full)
+            .output()
+            .map_err(|e| format!("Lifeline-Kommandozeile nicht startbar: {e}"))?
+    };
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let msg = err
+            .lines()
+            .rev()
+            .find(|l| l.contains("Error") || l.contains("Fehler") || !l.trim().is_empty())
+            .unwrap_or("Aktion fehlgeschlagen")
+            .trim()
+            .trim_start_matches("Error: ")
+            .to_string();
+        if msg.contains("User canceled") || msg.contains("(-128)") {
+            Err("Abgebrochen".into())
+        } else {
+            Err(msg)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn elevated(cli: &str, args: &[String]) -> Result<std::process::Output, String> {
+    fn sh_quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+    let cmd = std::iter::once(sh_quote(cli))
+        .chain(args.iter().map(|a| sh_quote(a)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let script = format!(
+        "do shell script \"{}\" with prompt \"Lifeline möchte eine Einstellung ändern.\" with administrator privileges",
+        cmd.replace('\\', "\\\\").replace('"', "\\\"")
+    );
+    Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn elevated(cli: &str, args: &[String]) -> Result<std::process::Output, String> {
+    Command::new("pkexec").arg(cli).args(args).output().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn elevated(cli: &str, args: &[String]) -> Result<std::process::Output, String> {
+    let quoted = args
+        .iter()
+        .map(|a| format!("'\"{}\"'", a.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ps = format!(
+        "$p = Start-Process -FilePath '{}' -ArgumentList {} -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode",
+        cli.replace('\'', "''"),
+        quoted
+    );
+    Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .output()
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Fenster und Menüleiste
+// ---------------------------------------------------------------------------
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .invoke_handler(tauri::generate_handler![
+            get_autostart,
+            set_autostart,
+            status,
+            rotate_password,
+            set_lan,
+            set_fixed_password,
+            clear_fixed_password,
+            enroll
+        ])
+        .setup(|app| {
+            // Reine Menüleisten-App ohne Dock-Symbol
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            // Beim allerersten Start der installierten App: Autostart beim Login einschalten.
+            // (Nicht bei Entwicklungs-Builds, sonst landet die Test-Binary im Login.)
+            if !cfg!(debug_assertions) {
+                if let Ok(dir) = app.path().app_config_dir() {
+                    let marker = dir.join("autostart-initialized");
+                    if !marker.exists() {
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = app.autolaunch().enable();
+                        let _ = std::fs::write(&marker, "1");
+                    }
+                }
+            }
+
+            let open = MenuItem::with_id(app, "open", "Lifeline öffnen", true, None::<&str>)?;
+            let id_item = MenuItem::with_id(app, "id", "ID: –", false, None::<&str>)?;
+            let state_item = MenuItem::with_id(app, "state", "Verbinde …", false, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let quit = MenuItem::with_id(app, "quit", "Fenster beenden (Dienst läuft weiter)", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &sep, &id_item, &state_item, &sep2, &quit])?;
+
+            let tray = TrayIconBuilder::with_id("main")
+                .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+                .icon_as_template(true)
+                                .tooltip("Lifeline")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open" => show_main(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+
+            // Menüleisten-Einträge regelmäßig aktualisieren
+            let id_item_c = id_item.clone();
+            let state_item_c = state_item.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let (id_text, state_text) = match local::request(Request::Status).await {
+                        Ok(st) => (
+                            format!("ID: {}", st.device_id.map(|i| i.to_string()).unwrap_or_else(|| "nicht registriert".into())),
+                            match st.connection {
+                                lifeline_protocol::local::Connection::Online => "● Online",
+                                lifeline_protocol::local::Connection::Connecting => "Verbinde …",
+                                lifeline_protocol::local::Connection::Offline => "○ Offline",
+                                lifeline_protocol::local::Connection::Rejected => "Vom Server abgelehnt",
+                                lifeline_protocol::local::Connection::NotEnrolled => "Nicht registriert",
+                            }
+                            .to_string(),
+                        ),
+                        Err(_) => ("ID: –".into(), "Dienst läuft nicht".into()),
+                    };
+                    let _ = id_item_c.set_text(&id_text);
+                    let _ = state_item_c.set_text(&state_text);
+                    let _ = tray.set_tooltip(Some(format!("Lifeline – {id_text}")));
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            });
+
+            show_main(app.handle());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Schließen versteckt nur das Fenster; das Menüleisten-Icon bleibt.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("Lifeline-App konnte nicht starten");
+}
