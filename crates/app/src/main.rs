@@ -103,9 +103,9 @@ async fn clear_fixed_password() -> Result<Status, String> {
 
 #[tauri::command]
 async fn enroll(server: String, token: String) -> Result<Status, String> {
-    let st = local::request(Request::Status).await?;
-    run_cli(&st, &["enroll", "--server", server.trim(), "--token", token.trim()])?;
-    local::request(Request::Status).await
+    // Erstregistrierung macht der Dienst selbst – ohne Admin-Abfrage,
+    // mit Zeitlimit und verständlicher Fehlermeldung.
+    local::request(Request::Enroll { server: server.trim().into(), token: token.trim().into() }).await
 }
 
 #[tauri::command]
@@ -149,14 +149,27 @@ fn run_cli(st: &Status, args: &[&str]) -> Result<(), String> {
     let mut full: Vec<String> = vec!["--config-dir".into(), st.config_dir.clone()];
     full.extend(args.iter().map(|s| s.to_string()));
 
+    // Ergebnisdatei: bei Admin-Aufrufen kommt die Ausgabe sonst nicht zurück (v. a. Windows/UAC)
+    let result_file = std::env::temp_dir().join(format!("lifeline-result-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&result_file);
+    full.push("--result-file".into());
+    full.push(result_file.display().to_string());
+
     let output = if st.privileged {
         elevated(&st.cli_path, &full)?
     } else {
-        Command::new(&st.cli_path)
-            .args(&full)
-            .output()
-            .map_err(|e| format!("Lifeline-Kommandozeile nicht startbar: {e}"))?
+        let mut cmd = Command::new(&st.cli_path);
+        cmd.args(&full);
+        hide_console(&mut cmd);
+        cmd.output().map_err(|e| format!("Lifeline-Kommandozeile nicht startbar: {e}"))?
     };
+
+    let result = std::fs::read_to_string(&result_file).ok();
+    let _ = std::fs::remove_file(&result_file);
+    if let Some(r) = result {
+        let r = r.trim();
+        return if r == "ok" { Ok(()) } else { Err(r.to_string()) };
+    }
 
     if output.status.success() {
         Ok(())
@@ -177,6 +190,17 @@ fn run_cli(st: &Status, args: &[&str]) -> Result<(), String> {
         }
     }
 }
+
+/// Unter Windows kein Konsolenfenster aufblitzen lassen.
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut Command) {}
 
 #[cfg(target_os = "macos")]
 fn elevated(cli: &str, args: &[String]) -> Result<std::process::Output, String> {
@@ -214,10 +238,10 @@ fn elevated(cli: &str, args: &[String]) -> Result<std::process::Output, String> 
         cli.replace('\'', "''"),
         quoted
     );
-    Command::new("powershell")
-        .args(["-NoProfile", "-Command", &ps])
-        .output()
-        .map_err(|e| e.to_string())
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps]);
+    hide_console(&mut cmd);
+    cmd.output().map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------

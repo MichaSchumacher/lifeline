@@ -26,6 +26,11 @@ struct Cli {
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
 
+    /// Ergebnis („ok“ oder Fehlermeldung) zusätzlich in diese Datei schreiben
+    /// (für Aufrufe mit Admin-Rechten aus der App, deren Ausgabe sonst verloren geht)
+    #[arg(long, global = true, hide = true)]
+    result_file: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -122,6 +127,12 @@ fn main() -> anyhow::Result<()> {
     // Absoluten Pfad verwenden, damit App und Dienst denselben Ordner meinen
     let _ = std::fs::create_dir_all(&dir);
     let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    // Windows liefert „\\?\C:\…“ – für Anzeige und Weitergabe die normale Form nutzen
+    #[cfg(windows)]
+    let dir = match dir.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => dir,
+    };
 
     if let Command::ServiceRun = cli.command {
         #[cfg(windows)]
@@ -130,8 +141,17 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("service-run gibt es nur unter Windows");
     }
 
+    let result_file = cli.result_file.clone();
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(async_main(cli.command, dir))
+    let result = rt.block_on(async_main(cli.command, dir));
+    if let Some(path) = result_file {
+        let text = match &result {
+            Ok(()) => "ok".to_string(),
+            Err(e) => format!("{e:#}"),
+        };
+        let _ = std::fs::write(path, text);
+    }
+    result
 }
 
 /// Startet Dienst-Funktionen: lokale Schnittstelle + WAN-Verbindung.
@@ -298,13 +318,25 @@ async fn password(dir: &Path, action: PasswordCmd) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn enroll(dir: &Path, server: &str, token: &str) -> anyhow::Result<()> {
+/// Registriert das Gerät am Server (ohne Ausgabe – auch vom Dienst genutzt).
+pub async fn enroll_device(dir: &Path, server: &str, token: &str) -> anyhow::Result<EnrollResponse> {
     let server = server.trim().trim_end_matches('/').to_string();
     if !(server.starts_with("https://") || server.starts_with("http://")) {
-        anyhow::bail!("Server-Adresse muss mit https:// beginnen");
+        anyhow::bail!("Server-Adresse muss mit https:// (oder http:// im LAN) beginnen");
     }
-    if server.starts_with("http://") {
-        eprintln!("Warnung: unverschlüsselte Verbindung – nur zum Testen im LAN verwenden!");
+    let host = server.split("://").nth(1).unwrap_or("");
+    if host.starts_with("localhost") || host.starts_with("127.") {
+        // Häufiger Fehler: localhost meint DIESES Gerät, nicht den Server
+        let reachable = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()?
+            .get(format!("{server}/api/health"))
+            .send()
+            .await
+            .is_ok();
+        if !reachable {
+            anyhow::bail!("„{server}“ zeigt auf dieses Gerät selbst. Bitte die Adresse des Servers angeben (z. B. http://192.168.x.x:8080 oder https://remote.example.de)");
+        }
     }
 
     let mut cfg = AgentConfig::load_or_create(dir)?;
@@ -314,12 +346,21 @@ async fn enroll(dir: &Path, server: &str, token: &str) -> anyhow::Result<()> {
         info: sysinfo_collect::collect(&cfg),
     };
 
-    let res = reqwest::Client::new()
+    let res = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(20))
+        .build()?
         .post(format!("{server}/api/agent/enroll"))
         .json(&req)
         .send()
         .await
-        .context("Server nicht erreichbar")?;
+        .map_err(|e| {
+            if e.is_timeout() || e.is_connect() {
+                anyhow::anyhow!("Server {server} nicht erreichbar – Adresse, Netzwerk und Firewall prüfen")
+            } else {
+                anyhow::anyhow!("Server nicht erreichbar: {e}")
+            }
+        })?;
 
     if !res.status().is_success() {
         let status = res.status();
@@ -336,6 +377,14 @@ async fn enroll(dir: &Path, server: &str, token: &str) -> anyhow::Result<()> {
     cfg.client_kind = Some(res.client_kind);
     cfg.save(dir)?;
     Secrets::load_or_create(dir)?;
+    Ok(res)
+}
+
+async fn enroll(dir: &Path, server: &str, token: &str) -> anyhow::Result<()> {
+    if server.trim().starts_with("http://") {
+        eprintln!("Warnung: unverschlüsselte Verbindung – nur zum Testen im LAN verwenden!");
+    }
+    let res = enroll_device(dir, server, token).await?;
 
     println!("Registriert!");
     println!("  Geräte-ID: {}", res.device_id);

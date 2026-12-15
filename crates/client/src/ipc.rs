@@ -16,7 +16,7 @@ fn err(e: impl std::fmt::Display) -> Response {
     Response { ok: false, error: Some(e.to_string()), status: None, session: None, chat: Vec::new() }
 }
 
-fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
+async fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
     let simple = |r: anyhow::Result<()>| match r {
         Ok(()) => ok_status(state),
         Err(e) => {
@@ -30,6 +30,18 @@ fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
         Request::RotatePassword => simple(state.rotate_password()),
         Request::Reload => simple(state.reload()),
         Request::SetSupportName { name } => simple(state.set_support_name(&name)),
+        Request::Enroll { server, token } => {
+            if state.config().device_id.is_some() {
+                return err("Dieses Gerät ist bereits registriert. Neu registrieren nur mit Admin-Rechten: lifeline enroll --server … --token …");
+            }
+            match crate::enroll_device(&state.dir, &server, &token).await {
+                Ok(res) => {
+                    tracing::info!("Registriert als {}", res.device_id);
+                    simple(state.reload())
+                }
+                Err(e) => err(format!("{e:#}")),
+            }
+        }
         Request::Connect { target, password } => {
             match crate::session::connect(state.clone(), &target, password) {
                 Ok(info) => Response { session: Some(info), ..ok_status(state) },
@@ -63,7 +75,7 @@ where
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let resp = match serde_json::from_str::<Request>(&line) {
-            Ok(req) => handle_request(&state, req),
+            Ok(req) => handle_request(&state, req).await,
             Err(e) => err(format!("Ungültige Anfrage: {e}")),
         };
         let mut out = serde_json::to_string(&resp).unwrap_or_default();

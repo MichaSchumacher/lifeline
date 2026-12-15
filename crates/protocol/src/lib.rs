@@ -386,6 +386,9 @@ pub mod local {
         Reload,
         /// Eigenen Anzeigenamen für Sitzungen festlegen
         SetSupportName { name: String },
+        /// Erstregistrierung über den Dienst (nur solange das Gerät noch nicht
+        /// registriert ist – danach nur noch per Kommandozeile mit Admin-Rechten)
+        Enroll { server: String, token: String },
         /// Full-Client: Verbindung aufbauen (mit Passwort) oder Anfrage senden (ohne)
         Connect { target: String, password: Option<String> },
         /// Sitzungsstatus + neue Chatzeilen ab `since`
