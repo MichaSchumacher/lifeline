@@ -10,9 +10,13 @@ on:
     workflows: [Build]
     types: [completed]
 
+# Ein neu gestarteter Job erbt die Rechte dieses Workflows – deshalb auch
+# contents: write, sonst darf der Mac-Job seine Dateien nicht ans Release hängen.
 permissions:
   actions: write
   checks: read
+  contents: write
+  packages: write
 
 jobs:
   retry:
