@@ -67,26 +67,46 @@ Auch im WAN-Modus bleibt der Datenverkehr im LAN, wenn beide Geräte im selben N
 - [x] `service install` macht `lifeline` im Terminal verfügbar
 - [x] Aktivitäten-Log in verständlichen Sätzen, ohne IDs/Token-Daten, mit Filter
 
-## Plattformen
+## Plattformen & Builds
 
-| | Agent/Dienst | App | Bauen |
-|---|---|---|---|
-| macOS | LaunchDaemon | `Lifeline.app` / DMG | `scripts/build-mac-app.command` |
-| Linux (amd64, arm64) | systemd | `.deb` (+ AppImage in CI) | `scripts/build-linux.command` (Docker) |
-| Windows | Windows-Dienst | NSIS-Installer / MSI | GitHub Actions (`.github/workflows/build.yml`) |
+**Gebaut wird ausschließlich auf GitHub** (`.github/workflows/build.yml`):
 
-Windows-Dienst einrichten (PowerShell als Administrator): `lifeline.exe service install`
-3. Remote-Terminal im Browser
-4. Session-Aufbau mit Passwortmodi (rotierend, fest, „nur beim ersten Mal“, passwortlos), Remote-Desktop, Dateiübertragung, Full-Viewer
-5. Zwischenablage, mehrere Monitore, Quick-Support
-6. Auto-Update, Signierung, Aufzeichnung, Wayland, Hardware-Encoding
+| | Agent/Dienst | App |
+|---|---|---|
+| macOS (Apple Silicon) | LaunchDaemon | `Lifeline.app` (zip) + DMG |
+| Windows x64 | Windows-Dienst | NSIS-Installer + MSI |
+| Linux x64 / arm64 | systemd | `.deb` (+ AppImage für x64) |
+| Server | Docker-Image `ghcr.io/michaschumacher/lifeline-server` | |
+
+- **Jeder Push nach `main`** = neue Version `0.1.<Build-Nr.>` → automatisch ein **GitHub-Release „Latest“**
+  mit allen Installern (Repo → *Releases*) und das Server-Image `:latest` / `:<Version>`.
+- Größerer Versionssprung: `version` in `Cargo.toml` erhöhen (z. B. `0.2.0` → Releases `0.2.<n>`)
+  oder eigenen Tag pushen: `git tag v1.0.0 && git push --tags`.
+- Das Server-Image ist privat (wie das Repo). Auf dem Server einmalig anmelden:
+  `docker login ghcr.io -u MichaSchumacher` mit einem Token (Scope `read:packages`).
+
+Installation auf den Geräten:
+
+```bash
+# macOS / Linux – Dienst
+sudo ./lifeline-macos-arm64 service install       # bzw. lifeline-linux-x64
+# Linux – App
+sudo apt install ./Lifeline_*_amd64.deb
+```
+```powershell
+# Windows (PowerShell als Administrator)
+.\lifeline-windows-x64.exe service install
+```
+
+Hinweis macOS: Die App ist noch nicht von Apple signiert. Nach dem Download einmal
+`xattr -dr com.apple.quarantine /Applications/Lifeline.app` ausführen (oder Rechtsklick → Öffnen).
 
 ## Server starten (Proxmox-LXC mit Docker)
 
 ```bash
 cd deploy
 cp .env.example .env     # Domain + Passwörter eintragen
-docker compose up -d --build
+docker compose pull && docker compose up -d
 docker compose logs server   # zeigt ggf. das erzeugte Admin-Passwort
 ```
 
@@ -118,38 +138,20 @@ Optional (später, für bessere Performance): Freigabe der TURN-Ports (UDP 3478 
 Relay-Portbereich) an der FritzBox bzw. UniFi direkt auf den LXC. Das kann der NPM nicht
 übernehmen, ist aber dank WSS-Relay auch nicht zwingend nötig.
 
-## Client bauen und registrieren
+## Client registrieren
 
-Voraussetzung: Rust (`curl https://sh.rustup.rs -sSf | sh` oder `brew install rustup && rustup-init`).
-
-```bash
-cargo build --release -p lifeline-client                    # Host-Variante
-cargo build --release -p lifeline-client --no-default-features --features full   # Full-Variante
-```
-
-In der Web-UI unter **Registrierung** einen Token erzeugen. Dann auf dem Gerät:
+Agent aus dem neuesten Release laden (siehe oben). In der Web-UI unter **Registrierung** einen Token erzeugen. Dann auf dem Gerät:
 
 ```bash
-sudo ./target/release/lifeline enroll --server https://remote.example.de --token ll_…
-sudo ./target/release/lifeline run
-./target/release/lifeline status
+sudo lifeline service install
+sudo lifeline enroll --server https://remote.example.de --token ll_…
+lifeline status
 ```
 
 Zum Testen ohne Admin-Rechte kannst du einen eigenen Konfigurationsordner nutzen:
 `--config-dir ./testagent` (oder `LIFELINE_CONFIG_DIR`).
 
-## Mac-App bauen
-
-Doppelklick auf `scripts/build-mac-app.command` (installiert beim ersten Mal die Tauri-CLI). Ergebnis in `dist/`:
-`Lifeline.app`, DMG und die Kommandozeile `lifeline`.
-
-```bash
-sudo dist/lifeline service install          # Dienst einrichten (startet automatisch)
-sudo dist/lifeline enroll --server https://remote.example.de --token ll_…
-open dist/Lifeline.app                      # oder nach /Programme ziehen
-```
-
-## Lokal entwickeln
+## Lokal entwickeln (nur zum Testen, keine Release-Builds)
 
 **Variante A – nur die Datenbank per Compose, Server mit `cargo run`** (schnellstes Arbeiten):
 
@@ -162,11 +164,12 @@ cargo run -p lifeline-client -- --config-dir ./testagent enroll --server http://
 cargo run -p lifeline-client -- --config-dir ./testagent run
 ```
 
-**Variante B – kompletter Server per Compose** (so wie später auf dem LXC):
+**Variante B – kompletter Server per Compose** (fertiges Image von GitHub, wie auf dem LXC):
 
 ```bash
 cp deploy/.env.example deploy/.env    # LL_PUBLIC_URL=http://localhost:8080 und Passwörter setzen
-docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml pull
+docker compose -f deploy/docker-compose.yml up -d
 docker compose -f deploy/docker-compose.yml logs -f server
 ```
 

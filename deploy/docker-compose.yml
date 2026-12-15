@@ -19,9 +19,8 @@ services:
       retries: 10
 
   server:
-    build:
-      context: ..
-      dockerfile: Dockerfile
+    # Wird von GitHub Actions gebaut. Aktualisieren: docker compose pull && docker compose up -d
+    image: ghcr.io/michaschumacher/lifeline-server:${LL_VERSION:-latest}
     restart: unless-stopped
     depends_on:
       db:
