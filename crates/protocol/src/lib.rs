@@ -110,7 +110,13 @@ pub struct DeviceInfo {
     /// bis das Auto-Update die passende Variante nachliefert.
     pub build_kind: Option<ClientKind>,
     pub lan: LanInfo,
+    /// Unterstützte Funktionen, z. B. [`CAP_SESSIONS`]. Ältere Agents senden nichts.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
+
+/// Agent kann Sitzungen (Phase 3: Handshake, Passwort/Anfrage, Chat)
+pub const CAP_SESSIONS: &str = "sessions-v1";
 
 // ---------------------------------------------------------------------------
 // Registrierung (HTTP)

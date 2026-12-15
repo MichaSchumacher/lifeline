@@ -50,5 +50,6 @@ pub fn collect(cfg: &AgentConfig) -> DeviceInfo {
             port: cfg.lan.port,
             addresses: if cfg.lan.enabled { lan_addresses() } else { Vec::new() },
         },
+        capabilities: vec![lifeline_protocol::CAP_SESSIONS.to_string()],
     }
 }

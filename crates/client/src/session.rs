@@ -234,7 +234,7 @@ async fn handshake_viewer(
 
     let raw = tokio::time::timeout(Duration::from_secs(20), link.reader.recv())
         .await
-        .context("Gegenstelle antwortet nicht")??
+        .context("Das Zielgerät hat die Verbindung nicht angenommen (Lifeline dort aktuell und mit dem Server verbunden?)")??
         .ok_or_else(|| anyhow!("Verbindung geschlossen"))?;
     let ack: HelloAck = serde_json::from_slice(&raw).context("Ungültige Antwort der Gegenstelle")?;
 

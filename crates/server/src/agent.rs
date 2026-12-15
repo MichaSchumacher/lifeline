@@ -204,7 +204,7 @@ where
     sqlx::query(
         "UPDATE devices SET hostname = $2, os = $3, os_version = $4, kernel_version = $5,
                 arch = $6, agent_version = $7, build_kind = $8,
-                lan_enabled = $9, lan_port = $10, lan_addresses = $11
+                lan_enabled = $9, lan_port = $10, lan_addresses = $11, capabilities = $12
          WHERE id = $1",
     )
     .bind(id)
@@ -218,6 +218,7 @@ where
     .bind(info.lan.enabled)
     .bind(info.lan.enabled.then_some(info.lan.port as i32))
     .bind(&info.lan.addresses)
+    .bind(&info.capabilities)
     .execute(db)
     .await?;
     Ok(())
@@ -436,8 +437,8 @@ async fn broker_session(
     if target == requester_id {
         return fail("Das ist die eigene ID");
     }
-    let row: Option<(Vec<u8>, String, Option<String>)> = match sqlx::query_as(
-        "SELECT public_key, hostname, name FROM devices WHERE device_id = $1",
+    let row: Option<(Vec<u8>, String, Option<String>, Vec<String>, String)> = match sqlx::query_as(
+        "SELECT public_key, hostname, name, capabilities, agent_version FROM devices WHERE device_id = $1",
     )
     .bind(target.0 as i32)
     .fetch_optional(&st.db)
@@ -446,9 +447,14 @@ async fn broker_session(
         Ok(r) => r,
         Err(_) => return fail("Interner Fehler"),
     };
-    let Some((target_key, hostname, alias)) = row else {
+    let Some((target_key, hostname, alias, caps, version)) = row else {
         return fail("Unbekannte ID");
     };
+    if !caps.iter().any(|c| c == lifeline_protocol::CAP_SESSIONS) {
+        return fail(&format!(
+            "Auf dem Zielgerät läuft eine ältere Lifeline-Version ({version}) ohne Sitzungen – bitte dort Lifeline aktualisieren"
+        ));
+    }
     let requester_key: Vec<u8> =
         match sqlx::query_scalar("SELECT public_key FROM devices WHERE id = $1")
             .bind(requester_uuid)
