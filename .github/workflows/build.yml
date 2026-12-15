@@ -14,6 +14,12 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Mac-Build auf …"
+        type: choice
+        options: [eigener-mac, github]
+        default: eigener-mac
 
 # Neue Pushes brechen laufende Builds NICHT ab (sonst käme ein wartender
 # Mac-Build bei vielen Pushes nie zum Zug). Nur bei Pull-Requests wird abgebrochen.
@@ -139,7 +145,10 @@ jobs:
     # Läuft unabhängig: Das Release wartet nicht auf freie Mac-Runner.
     # Sobald der Mac-Build fertig ist, hängt er seine Dateien an dasselbe Release an.
     needs: version
-    runs-on: macos-latest
+    # Standard: eigener Mac als Runner (Label lifeline-mac, sofort verfügbar).
+    # Ist er aus, wartet der Job, bis er wieder online ist. Notfalls manuell mit
+    # „Run workflow → mac_runner: github“ auf GitHubs Macs bauen.
+    runs-on: ${{ inputs.mac_runner == 'github' && 'macos-latest' || fromJSON('["self-hosted", "macOS", "ARM64", "lifeline-mac"]') }}
     timeout-minutes: 120
     defaults:
       run:

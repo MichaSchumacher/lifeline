@@ -108,6 +108,9 @@ Registrierungs-Token eintragen. Full-Clients melden sich danach mit ihrem Lifeli
 - Der Agent steckt als `lifeline-agent` in der App (macOS: `Lifeline.app/Contents/MacOS/`,
   Windows: Programmordner, Linux: `/usr/bin/`). Im Terminal steht er als `lifeline` bereit (macOS/Linux).
 - macOS: Die Pakete sind noch nicht von Apple signiert → `.pkg` per Rechtsklick → *Öffnen*.
+- **Mac-Builds** laufen auf einem eigenen Mac als GitHub-Runner (Label `lifeline-mac`, einrichten mit
+  `scripts/setup-mac-runner.command`). Ist er aus, wartet der Mac-Build, bis er wieder online ist –
+  oder manuell unter *Actions → Build → Run workflow → mac_runner: github* auf GitHubs Macs bauen.
 - Größerer Versionssprung: `version` in `Cargo.toml` erhöhen (z. B. `0.2.0` → Releases `0.2.<n>`).
 - Das Server-Image ist privat (wie das Repo). Auf dem Server einmalig `docker login ghcr.io -u MichaSchumacher`
   mit einem Token (Scope `read:packages`).
