@@ -93,13 +93,17 @@ Auch im WAN-Modus bleibt der Datenverkehr im LAN, wenn beide Geräte im selben N
 - [x] Berechtigungen am Mac (Bildschirmaufnahme, Bedienungshilfen) mit Hinweisen in der App
 - [x] Einstellungen hinter dem Zahnrad, inkl. Serverwechsel (mit Admin-Abfrage, neue ID)
 - [x] Nach der Konto-Anmeldung „Angemeldet als: …“ mit Abmelden-Knopf; Auge an allen Passwortfeldern
-- [ ] Geteilte Zwischenablage, Dateiübertragung, Systemaudio
-- [ ] Rechner nach Sitzungsende automatisch sperren
-- [ ] Windows: Anmeldebildschirm/UAC-Dialoge, Strg+Alt+Entf; Linux: Wayland
+- [x] Geteilte Zwischenablage (Text, beide Richtungen, nur mit Steuern-Recht)
+- [x] Rechner nach der letzten Fernwartung sperren (abschaltbar in den Einstellungen)
+- [x] Windows: UAC-Abfragen, Anmelde-/Sperrbildschirm und Admin-Fenster sicht- und steuerbar
+      (Bildschirm-Helfer läuft als SYSTEM), Strg+Alt+Entf über die Tastenleiste
+- [x] Tastatur: Kombinationen nach Layout des Supporters (QWERTZ), Tottasten (^ ´ `), Ziffernblock
+- [ ] Dateiübertragung, Systemaudio
+- [ ] macOS: Eingaben in Passwortdialoge des Systems; Linux: Wayland
 
-Bild und Eingaben laufen am unterstützten Gerät über die **Lifeline-App** in der
-Benutzersitzung (der Dienst selbst läuft als root/SYSTEM ohne Zugriff auf den Bildschirm).
-Die App startet automatisch mit der Anmeldung.
+Bild und Eingaben laufen am unterstützten Gerät über einen Bildschirm-Helfer: unter Windows
+startet der Dienst ihn als SYSTEM in der aktiven Sitzung (auch ohne angemeldeten Benutzer),
+unter macOS/Linux ist es die **Lifeline-App** in der Benutzersitzung (startet mit der Anmeldung).
 
 ## Geplant (Phase 5)
 
