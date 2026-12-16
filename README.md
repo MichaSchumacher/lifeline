@@ -91,6 +91,8 @@ Auch im WAN-Modus bleibt der Datenverkehr im LAN, wenn beide Geräte im selben N
 - [x] Rechte: Konten mit „Nur ansehen“ sehen den Bildschirm, steuern aber nicht
 - [x] Screenshots in voller Auflösung, Speicherort wählbar
 - [x] Berechtigungen am Mac (Bildschirmaufnahme, Bedienungshilfen) mit Hinweisen in der App
+- [x] Einstellungen hinter dem Zahnrad, inkl. Serverwechsel (mit Admin-Abfrage, neue ID)
+- [x] Nach der Konto-Anmeldung „Angemeldet als: …“ mit Abmelden-Knopf; Auge an allen Passwortfeldern
 - [ ] Geteilte Zwischenablage, Dateiübertragung, Systemaudio
 - [ ] Rechner nach Sitzungsende automatisch sperren
 - [ ] Windows: Anmeldebildschirm/UAC-Dialoge, Strg+Alt+Entf; Linux: Wayland

@@ -612,3 +612,54 @@ render = function () {
 refresh();
 setInterval(refresh, 1000);
 setInterval(pollSession, 1000);
+
+
+// --- Einstellungen (Zahnrad) ----------------------------------------------------------
+function setSettings(open) {
+  document.body.classList.toggle("settings-open", open);
+  if (!open) { $("#server-form").classList.add("hidden"); $("#server-form").reset(); }
+}
+$("#gear").onclick = () => setSettings(!document.body.classList.contains("settings-open"));
+$("#settings-back").onclick = () => setSettings(false);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSettings(false); });
+
+$("#server-change").onclick = () => {
+  $("#server-form").classList.remove("hidden");
+  $("#server-form [name=server]").focus();
+};
+$("#server-cancel").onclick = () => { $("#server-form").reset(); $("#server-form").classList.add("hidden"); };
+$("#server-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  error("");
+  e.submitter.disabled = true;
+  try {
+    st = await invoke("change_server", { server: String(f.get("server")).trim(), token: String(f.get("token")).trim() });
+    e.target.reset();
+    e.target.classList.add("hidden");
+    devices = []; book = []; bookLoaded = false;
+    toast("Server gewechselt – neue ID wird angezeigt");
+    render();
+  } catch (err) { error(String(err)); }
+  finally { e.submitter.disabled = false; }
+};
+
+// --- Passwort im Klartext anzeigen (Auge) ---------------------------------------------
+for (const b of document.querySelectorAll(".pw-field .eye")) {
+  b.onclick = (e) => {
+    e.preventDefault();
+    const input = b.parentElement.querySelector("input");
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    b.classList.toggle("on", show);
+    b.title = show ? "Passwort verbergen" : "Passwort anzeigen";
+    input.focus();
+  };
+}
+// Nach Absenden wieder verbergen
+for (const f of document.querySelectorAll("form")) {
+  f.addEventListener("reset", () => {
+    for (const i of f.querySelectorAll(".pw-field input")) i.type = "password";
+    for (const b of f.querySelectorAll(".pw-field .eye")) b.classList.remove("on");
+  });
+}

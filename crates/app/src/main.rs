@@ -181,6 +181,31 @@ async fn enroll(server: String, token: String) -> Result<Status, String> {
     local::request(Request::Enroll { server: server.trim().into(), token: token.trim().into() }).await
 }
 
+/// Server wechseln: Gerät beim neuen Server registrieren (Admin-Abfrage)
+#[tauri::command]
+async fn change_server(server: String, token: String) -> Result<Status, String> {
+    let server = server.trim().trim_end_matches('/').to_string();
+    if !(server.starts_with("https://") || server.starts_with("http://")) {
+        return Err("Server-Adresse muss mit https:// (oder http:// im LAN) beginnen".into());
+    }
+    let token = token.trim().to_string();
+    if token.is_empty() {
+        return Err("Bitte den Registrierungs-Token eintragen".into());
+    }
+    let st = local::request(Request::Status).await?;
+    run_cli(&st, &["enroll", "--server", &server, "--token", &token])?;
+    // Dienst verbindet sich neu – kurz warten, bis die neue ID da ist
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Ok(st) = local::request(Request::Status).await {
+            if st.server_url.as_deref().map(|u| u.trim_end_matches('/')) == Some(server.as_str()) {
+                return Ok(st);
+            }
+        }
+    }
+    local::request(Request::Status).await
+}
+
 #[tauri::command]
 fn get_autostart(app: AppHandle) -> Result<bool, String> {
     app.autolaunch().is_enabled().map_err(|e| e.to_string())
@@ -364,7 +389,8 @@ fn main() {
             set_lan,
             set_fixed_password,
             clear_fixed_password,
-            enroll
+            enroll,
+            change_server
         ])
         .setup(|app| {
             // Reine Menüleisten-App ohne Dock-Symbol

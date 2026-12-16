@@ -55,10 +55,18 @@ input:focus { outline: 2px solid rgba(53,224,168,.4); border-color: var(--accent
 form .primary { width: 100%; margin-top: 6px; }
 form .btns .primary { width: auto; margin: 0; }
 
-.settings summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; align-items: center; }
-.settings summary::-webkit-details-marker { display: none; }
-.settings summary::after { content: "▸"; color: var(--muted); }
-.settings[open] summary::after { content: "▾"; }
+/* Einstellungen als eigene Ansicht (Zahnrad) */
+#settings { display: none; }
+body.settings-open #settings { display: block; }
+body.settings-open main > :not(#settings):not(#error) { display: none !important; }
+.panel-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.panel-head h2 { margin: 0; flex: 1; font-size: 16px; }
+header .gear { margin-left: 2px; }
+body.settings-open header .gear { color: var(--accent); }
+.pw-field { position: relative; display: block; }
+.pw-field input { width: 100%; padding-right: 36px; }
+.pw-field .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); padding: 4px; background: none; border: 0; color: var(--muted); cursor: pointer; }
+.pw-field .eye.on { color: var(--accent); }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0 0; margin-top: 12px; border-top: 1px solid var(--border); }
 .row.column { flex-direction: column; align-items: stretch; }
 .row-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
