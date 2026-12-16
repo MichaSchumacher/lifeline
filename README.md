@@ -79,14 +79,29 @@ Auch im WAN-Modus bleibt der Datenverkehr im LAN, wenn beide Geräte im selben N
 - [x] Rotierendes Passwort wird nach jeder erfolgreichen Sitzung erneuert (Passwort, Anfrage oder Konto), Sperre nach 5 Fehlversuchen
 - [x] Installer mit eingebautem Dienst (Windows-Setup, macOS-.pkg, Linux-.deb)
 
-## Geplant (Phase 4–5)
+## Stand (Phase 4 – in Arbeit)
 
-- Viewer-Fenster mit Tabs: Bildschirm, mehrere Monitore (umschalten oder eigene Fenster)
-- Maus & Tastatur inkl. Sondertasten-Leiste (⌘, ⌥, Ctrl, Strg, Alt, AltGr, Win/Copilot)
-- Systemaudio, geteilte Zwischenablage, Dateiübertragung, Screenshots (Speicherort wählbar)
-- Berechtigungs-Assistent (macOS Bildschirmaufnahme/Bedienungshilfen, Wayland)
-- Rechner nach Sitzungsende automatisch sperren
-- Drucker- und Laufwerksweiterleitung (beide Richtungen)
+- [x] Adressbuch und Favoriten pro Konto (auf dem Server, auf allen Geräten gleich):
+      Bezeichnung, Notiz, ★, „zuletzt verbunden“, Schnellverbinden
+- [x] Bildschirmfenster mit Reitern je Sitzung, × beendet Sitzung und Reiter
+- [x] Bildübertragung (JPEG, passt sich Fenstergröße und Leitung an, Qualität wählbar)
+- [x] Mehrere Monitore: umschalten oder jeden Bildschirm in einem eigenen Fenster
+- [x] Maus & Tastatur, Sondertasten-Leiste (⌘, ⌥, ⌃, Win, Copilot, Strg, Alt, AltGr, Umschalt,
+      Esc, Tab, Entf, Start, Task-Manager, Sperren); am Mac ⌘ wahlweise als Strg
+- [x] Rechte: Konten mit „Nur ansehen“ sehen den Bildschirm, steuern aber nicht
+- [x] Screenshots in voller Auflösung, Speicherort wählbar
+- [x] Berechtigungen am Mac (Bildschirmaufnahme, Bedienungshilfen) mit Hinweisen in der App
+- [ ] Geteilte Zwischenablage, Dateiübertragung, Systemaudio
+- [ ] Rechner nach Sitzungsende automatisch sperren
+- [ ] Windows: Anmeldebildschirm/UAC-Dialoge, Strg+Alt+Entf; Linux: Wayland
+
+Bild und Eingaben laufen am unterstützten Gerät über die **Lifeline-App** in der
+Benutzersitzung (der Dienst selbst läuft als root/SYSTEM ohne Zugriff auf den Bildschirm).
+Die App startet automatisch mit der Anmeldung.
+
+## Geplant (Phase 5)
+
+- Drucker- und Laufwerksweiterleitung (beide Richtungen, frei wählbar)
 
 ## Plattformen & Installation
 
