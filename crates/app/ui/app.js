@@ -602,7 +602,10 @@ render = function () {
     if (!devices.length) loadDevices();
     if (!bookLoaded) loadBook();
   }
+  autoDismissClosed();
   renderTabs();
+  const lockToggle = $("#lock-toggle");
+  if (!lockToggle.dataset.busy) lockToggle.checked = !!st.lock_after_session;
   const nameInput = $("#support-name");
   if (document.activeElement !== nameInput) nameInput.value = st.support_name || "";
   renderSession(pickSession());
@@ -663,3 +666,30 @@ for (const f of document.querySelectorAll("form")) {
     for (const b of f.querySelectorAll(".pw-field .eye")) b.classList.remove("on");
   });
 }
+
+
+// --- Beendete Sitzungen (Chatfenster) nach kurzer Zeit automatisch schließen ----------
+const closedSeen = new Map();
+function autoDismissClosed() {
+  const now = Date.now();
+  for (const sess of st?.sessions || []) {
+    if (sess.state !== "closed" || dismissed.has(sess.id)) continue;
+    if (!closedSeen.has(sess.id)) {
+      closedSeen.set(sess.id, now);
+      toast(`Sitzung mit ${sess.peer_name || "Gerät"} beendet${sess.reason ? " – " + sess.reason : ""}`);
+    } else if (now - closedSeen.get(sess.id) > 2500) {
+      dismissed.add(sess.id);
+      if (currentSession === sess.id) { currentSession = null; chatSince = 0; $("#chat").innerHTML = ""; }
+    }
+  }
+}
+
+$("#lock-toggle").onchange = async (e) => {
+  const t = e.target;
+  t.dataset.busy = "1";
+  try {
+    st = await invoke("set_lock_after", { enabled: t.checked });
+    toast(t.checked ? "Sperrt nach Fernwartung" : "Sperren nach Fernwartung aus");
+  } catch (err) { error(String(err)); t.checked = !t.checked; }
+  finally { delete t.dataset.busy; render(); }
+};

@@ -283,6 +283,7 @@ fn run(
             continue;
         };
 
+        crate::desk::follow();
         let (raw, w, h) = match m.capture() {
             Ok(i) => {
                 failures = 0;

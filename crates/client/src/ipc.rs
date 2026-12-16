@@ -120,11 +120,14 @@ where
             Ok(Request::Stream { kind }) => {
                 // Verbindung wird zum Datenstrom
                 let check = match &kind {
-                    StreamKind::DesktopHelper => Ok(None),
-                    StreamKind::View { session_id } => state.sessions.attach_view(session_id).map(Some),
+                    StreamKind::DesktopHelper { system } => match state.sessions.attach_helper(*system) {
+                        Some(h) => Ok((None, Some(h))),
+                        None => Err(anyhow::anyhow!("Bildschirm-Helfer läuft bereits als SYSTEM")),
+                    },
+                    StreamKind::View { session_id } => state.sessions.attach_view(session_id).map(|rx| (Some(rx), None)),
                 };
                 match check {
-                    Ok(view_rx) => {
+                    Ok((view_rx, helper)) => {
                         let mut out = serde_json::to_string(&ok_status(&state)).unwrap_or_default();
                         out.push('\n');
                         if write.write_all(out.as_bytes()).await.is_err() {
@@ -132,7 +135,11 @@ where
                         }
                         let reader = lines.into_inner();
                         match kind {
-                            StreamKind::DesktopHelper => crate::desktop::serve_helper(state, reader, write).await,
+                            StreamKind::DesktopHelper { .. } => {
+                                if let Some((token, rx)) = helper {
+                                    crate::desktop::serve_helper(state, token, rx, reader, write).await;
+                                }
+                            }
                             StreamKind::View { session_id } => {
                                 if let Some(rx) = view_rx {
                                     crate::desktop::serve_view(state, session_id, rx, reader, write).await;

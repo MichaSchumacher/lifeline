@@ -209,6 +209,7 @@ impl AgentState {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             support_name: String::new(),
+            lock_after_session: g.cfg.lock_after_session,
             sessions: Vec::new(),
             pending: None,
             account: None,

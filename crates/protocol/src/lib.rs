@@ -477,6 +477,8 @@ pub mod session {
         Input { ev: InputEvent },
         /// Host: Hinweis an den Supporter (z. B. Steuerung nicht erlaubt)
         Notice { text: String },
+        /// Geteilte Zwischenablage (Text, beide Richtungen, nur mit Steuern-Recht)
+        Clipboard { text: String },
     }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -524,12 +526,16 @@ pub mod session {
                     | Msg::ScreenStop { .. }
                     | Msg::FrameAck { .. }
                     | Msg::Input { .. }
+                    | Msg::Clipboard { .. }
             )
         }
 
         /// Nachrichten des Hosts an das Bildschirmfenster des Supporters
         pub fn is_desktop_reply(&self) -> bool {
-            matches!(self, Msg::Monitors { .. } | Msg::ScreenError { .. } | Msg::Notice { .. })
+            matches!(
+                self,
+                Msg::Monitors { .. } | Msg::ScreenError { .. } | Msg::Notice { .. } | Msg::Clipboard { .. }
+            )
         }
     }
 
@@ -643,8 +649,13 @@ pub mod local {
     #[derive(Debug, Clone, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     pub enum StreamKind {
-        /// Die App in der Benutzersitzung stellt Bildschirm und Eingaben bereit
-        DesktopHelper,
+        /// Die App in der Benutzersitzung stellt Bildschirm und Eingaben bereit.
+        /// `system`: unter Windows vom Dienst als SYSTEM gestartet (sieht auch
+        /// UAC-Abfragen und Anmeldebildschirm) – hat Vorrang.
+        DesktopHelper {
+            #[serde(default)]
+            system: bool,
+        },
         /// Ein Bildschirmfenster des Supporters hängt sich an eine Sitzung
         View { session_id: String },
     }
@@ -662,6 +673,8 @@ pub mod local {
         },
         /// Sitzung beendet → alle Übertragungen dieser Sitzung stoppen
         Ended { session: String },
+        /// Bildschirm sperren (letzte Sitzung beendet)
+        Lock,
     }
 
     /// Bildschirm-Helfer → Dienst (JSON; Bilder als Binärpaket
@@ -790,6 +803,9 @@ pub mod local {
         pub cli_path: String,
         #[serde(default)]
         pub support_name: String,
+        /// Rechner sperren, wenn die letzte Fernwartung endet
+        #[serde(default)]
+        pub lock_after_session: bool,
         #[serde(default)]
         pub sessions: Vec<SessionInfo>,
         #[serde(default)]

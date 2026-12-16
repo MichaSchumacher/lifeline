@@ -23,6 +23,18 @@ tauri-plugin-dialog = "2"
 base64.workspace = true
 enigo = "0.6"
 jpeg-encoder = "0.7"
+arboard = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Shutdown",
+    "Win32_UI_HiDpi",
+] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 xcap = "0.10"

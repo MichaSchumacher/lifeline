@@ -39,6 +39,7 @@
     <button data-mod="AltRight" data-os="windows linux">AltGr</button>
     <button data-mod="ShiftLeft">⇧ Umschalt</button>
     <span class="sep"></span>
+    <button data-special="ctrl_alt_del" data-os="windows" title="Anmeldebildschirm / Sperren / Task-Manager">Strg+Alt+Entf</button>
     <button data-key="Escape">Esc</button>
     <button data-key="Tab">Tab</button>
     <button data-key="Delete">Entf</button>
@@ -50,7 +51,8 @@
   </div>
 
   <main id="stage" class="stage">
-    <canvas id="screen" tabindex="0"></canvas>
+    <canvas id="screen"></canvas>
+    <textarea id="ime" class="ime" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-hidden="true"></textarea>
     <div id="overlay" class="overlay">Verbinde mit dem Bildschirm …</div>
   </main>
   <div id="toast" class="toast hidden"></div>

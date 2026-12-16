@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod capture;
+mod clip;
+mod desk;
 mod helper;
 mod input;
 mod local;
@@ -146,6 +148,13 @@ async fn rotate_password() -> Result<Status, String> {
 async fn set_lan(enabled: bool) -> Result<Status, String> {
     let st = local::request(Request::Status).await?;
     run_cli(&st, &["lan", if enabled { "on" } else { "off" }])?;
+    local::request(Request::Status).await
+}
+
+#[tauri::command]
+async fn set_lock_after(enabled: bool) -> Result<Status, String> {
+    let st = local::request(Request::Status).await?;
+    run_cli(&st, &["lock-after", if enabled { "on" } else { "off" }])?;
     local::request(Request::Status).await
 }
 
@@ -358,6 +367,11 @@ fn show_main(app: &AppHandle) {
 }
 
 fn main() {
+    // Windows: vom Dienst als SYSTEM gestarteter Bildschirm-Helfer (ohne Fenster)
+    if std::env::args().any(|a| a == "--desktop-helper") {
+        helper::run_standalone();
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_dialog::init())
@@ -387,6 +401,7 @@ fn main() {
             status,
             rotate_password,
             set_lan,
+            set_lock_after,
             set_fixed_password,
             clear_fixed_password,
             enroll,

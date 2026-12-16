@@ -44,6 +44,9 @@ pub struct AgentConfig {
     /// Supporter mit passenden Konto-Rechten dürfen ohne Passwort/Rückfrage verbinden
     #[serde(default = "default_true")]
     pub allow_account_access: bool,
+    /// Rechner sperren, wenn die letzte Fernwartung endet
+    #[serde(default = "default_true")]
+    pub lock_after_session: bool,
 }
 
 fn default_true() -> bool {
@@ -61,6 +64,7 @@ impl AgentConfig {
             lan: LanConfig::default(),
             support_name: None,
             allow_account_access: true,
+            lock_after_session: true,
         }
     }
 

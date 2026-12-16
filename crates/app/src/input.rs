@@ -16,6 +16,7 @@ impl Input {
         std::thread::Builder::new()
             .name("lifeline-input".into())
             .spawn(move || {
+                crate::desk::follow();
                 let mut enigo = match Enigo::new(&Settings::default()) {
                     Ok(e) => e,
                     Err(e) => {
@@ -24,6 +25,7 @@ impl Input {
                     }
                 };
                 while let Ok((ev, monitors)) = rx.recv() {
+                    crate::desk::follow();
                     apply(&mut enigo, ev, &monitors);
                 }
             })
@@ -120,6 +122,12 @@ fn special(e: &mut Enigo, name: &str) {
 
 /// `KeyboardEvent.code` → Taste. Zeichen ohne Modifikatoren kommen als `Text`.
 fn key_for(code: &str) -> Option<Key> {
+    // Zeichen nach Tastaturlayout des Supporters (z. B. Strg+Z auf deutscher Tastatur)
+    if let Some(c) = code.strip_prefix("Char:") {
+        let mut it = c.chars();
+        let ch = it.next()?;
+        return if it.next().is_none() { Some(Key::Unicode(ch.to_lowercase().next().unwrap_or(ch))) } else { None };
+    }
     if let Some(c) = code.strip_prefix("Key") {
         let ch = c.chars().next()?.to_ascii_lowercase();
         return Some(Key::Unicode(ch));
@@ -159,6 +167,12 @@ fn key_for(code: &str) -> Option<Key> {
         "Insert" => Key::Insert,
         #[cfg(not(target_os = "macos"))]
         "PrintScreen" => Key::PrintScr,
+        #[cfg(not(target_os = "macos"))]
+        "NumLock" => Key::Numlock,
+        #[cfg(not(target_os = "macos"))]
+        "Pause" => Key::Pause,
+        #[cfg(target_os = "windows")]
+        "ContextMenu" => Key::Apps,
         "Minus" => Key::Unicode('-'),
         "Equal" => Key::Unicode('='),
         "BracketLeft" => Key::Unicode('['),
@@ -196,6 +210,14 @@ fn f_key(n: u8) -> Option<Key> {
         18 => Key::F18,
         19 => Key::F19,
         20 => Key::F20,
+        #[cfg(not(target_os = "macos"))]
+        21 => Key::F21,
+        #[cfg(not(target_os = "macos"))]
+        22 => Key::F22,
+        #[cfg(not(target_os = "macos"))]
+        23 => Key::F23,
+        #[cfg(not(target_os = "macos"))]
+        24 => Key::F24,
         _ => return None,
     })
 }

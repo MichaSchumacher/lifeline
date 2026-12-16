@@ -188,6 +188,14 @@ impl SecureChannel {
     }
 }
 
+/// Verbundener Bildschirm-Helfer
+struct Helper {
+    token: u64,
+    tx: mpsc::UnboundedSender<Vec<u8>>,
+    /// Unter Windows vom Dienst als SYSTEM gestartet (Vorrang)
+    system: bool,
+}
+
 /// Was in eine laufende Sitzung geschickt wird
 enum Out {
     Msg(Msg),
@@ -360,7 +368,7 @@ pub struct Sessions {
     requests: Mutex<HashMap<String, oneshot::Sender<ServerMessage>>>,
     failures: Mutex<Vec<Instant>>,
     /// Bildschirm-Helfer (Lifeline-App in der Benutzersitzung) – (Kennung, Kanal)
-    helper: Mutex<Option<(u64, mpsc::UnboundedSender<Vec<u8>>)>>,
+    helper: Mutex<Option<Helper>>,
 }
 
 impl Sessions {
@@ -451,30 +459,49 @@ impl Sessions {
 
     // --- Bildschirm: Host-Seite ---------------------------------------------------
 
-    pub fn attach_helper(&self) -> (u64, mpsc::UnboundedReceiver<Vec<u8>>) {
+    /// Helfer anmelden. Ein SYSTEM-Helfer (Windows) hat Vorrang vor der App
+    /// in der Benutzersitzung → `None`, solange er läuft.
+    pub fn attach_helper(&self, system: bool) -> Option<(u64, mpsc::UnboundedReceiver<Vec<u8>>)> {
+        let mut h = self.helper.lock().expect("lock");
+        if !system && h.as_ref().is_some_and(|x| x.system && !x.tx.is_closed()) {
+            return None;
+        }
         let (tx, rx) = mpsc::unbounded_channel();
         let token = rand::random::<u64>();
-        *self.helper.lock().expect("lock") = Some((token, tx));
-        (token, rx)
+        *h = Some(Helper { token, tx, system });
+        Some((token, rx))
     }
 
     pub fn detach_helper(&self, token: u64) {
         let mut h = self.helper.lock().expect("lock");
-        if h.as_ref().is_some_and(|(t, _)| *t == token) {
+        if h.as_ref().is_some_and(|x| x.token == token) {
             *h = None;
         }
     }
 
-    pub fn helper_connected(&self) -> bool {
-        self.helper.lock().expect("lock").as_ref().is_some_and(|(_, tx)| !tx.is_closed())
+    /// Läuft ein SYSTEM-Helfer?
+    pub fn system_helper_active(&self) -> bool {
+        self.helper.lock().expect("lock").as_ref().is_some_and(|x| x.system && !x.tx.is_closed())
     }
 
     fn to_helper(&self, msg: &HelperIn) -> bool {
         let Ok(bytes) = serde_json::to_vec(msg) else { return false };
         match self.helper.lock().expect("lock").as_ref() {
-            Some((_, tx)) => tx.send(bytes).is_ok(),
+            Some(x) => x.tx.send(bytes).is_ok(),
             None => false,
         }
+    }
+
+    /// Bildschirm sperren lassen (über den Helfer in der Benutzersitzung)
+    pub fn helper_lock(&self) -> bool {
+        self.to_helper(&HelperIn::Lock)
+    }
+
+    /// Läuft noch eine verbundene Host-Sitzung (außer `except`)?
+    pub fn other_host_sessions(&self, except: &str) -> bool {
+        self.entries.lock().expect("lock").iter().any(|(id, e)| {
+            id != except && e.info.role == SessionRole::Host && e.info.state == SessionState::Connected
+        })
     }
 
     /// Antwort des Helfers (JSON) an den Supporter einer Host-Sitzung
@@ -509,7 +536,7 @@ impl Sessions {
             let mut map = self.entries.lock().expect("lock");
             let Some(e) = map.get_mut(id) else { return };
             let rights = e.info.rights.unwrap_or_default();
-            let first = matches!(msg, Msg::Input { .. }) && !rights.control && !e.view_only_noticed;
+            let first = matches!(msg, Msg::Input { .. } | Msg::Clipboard { .. }) && !rights.control && !e.view_only_noticed;
             if first {
                 e.view_only_noticed = true;
             }
@@ -523,10 +550,19 @@ impl Sessions {
                 }));
                 return;
             }
-            Msg::Input { .. } if !rights.control => {
+            Msg::Input { .. } | Msg::Clipboard { .. } if !rights.control => {
                 if notice_view_only {
                     self.send_host(id, Out::Msg(Msg::Notice {
                         text: "Nur ansehen – Maus und Tastatur werden nicht übertragen".into(),
+                    }));
+                }
+                return;
+            }
+            // Strg+Alt+Entf kann unter Windows nur der Dienst auslösen
+            Msg::Input { ev: session::InputEvent::Special { name } } if name == "ctrl_alt_del" => {
+                if !crate::winsession::send_sas() {
+                    self.send_host(id, Out::Msg(Msg::Notice {
+                        text: "Strg+Alt+Entf ist auf diesem Gerät nicht möglich".into(),
                     }));
                 }
                 return;
@@ -987,6 +1023,11 @@ async fn run_host(
             // Nach jeder erfolgreichen Sitzung (Passwort, Anfrage oder Konto) neues Passwort
             if let Err(e) = state.rotate_password() {
                 tracing::warn!("Passwort konnte nach der Sitzung nicht erneuert werden: {e:#}");
+            }
+
+            // Letzte Fernwartung beendet → Rechner sperren
+            if state.config().lock_after_session && !state.sessions.other_host_sessions(&id) {
+                crate::winsession::lock_screen(&state);
             }
         }
         Err(reason) => {

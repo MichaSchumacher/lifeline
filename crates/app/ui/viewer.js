@@ -11,6 +11,7 @@ const SCREENSHOT_STREAM = 250;
 const VIEWER_OS = navigator.userAgent.includes("Mac") ? "macos" : navigator.userAgent.includes("Windows") ? "windows" : "linux";
 
 const canvas = $("#screen");
+const ime = $("#ime"); // nimmt Tastatur und Komposition (Tottasten ^ ´ `, Eingabemethoden) entgegen
 const ctx = canvas.getContext("2d");
 const stage = $("#stage");
 
@@ -137,7 +138,7 @@ async function attach(sid) {
   view = v;
   channel.onmessage = (m) => onPacket(v, m);
   try {
-    v.id = await invoke("view_attach", { sessionId: sid, onEvent: channel });
+    v.id = await invoke("view_attach", { sessionId: sid, clipboard: !CFG.solo, onEvent: channel });
   } catch (e) {
     if (view === v) { view = null; overlay(`Bildschirm nicht verfügbar: ${e}`, { center: true, warn: true }); }
     return;
@@ -171,6 +172,9 @@ function onPacket(v, m) {
         overlay(msg.reason, { center: !frameSize, warn: true });
         if (msg.stream === SCREENSHOT_STREAM) pendingShot = null;
       }
+      break;
+    case "clipboard":
+      toast("Zwischenablage vom Gerät übernommen", 1800);
       break;
     case "notice":
       if (msg.text.startsWith("Nur ansehen")) setViewOnly(true);
@@ -371,7 +375,7 @@ canvas.addEventListener("mousemove", (e) => {
 });
 const BUTTONS = ["left", "middle", "right"];
 canvas.addEventListener("mousedown", (e) => {
-  canvas.focus();
+  ime.focus();
   e.preventDefault();
   const p = pos(e);
   input({ t: "mouse_move", monitor: monitorId, x: p.x, y: p.y });
@@ -445,21 +449,52 @@ function isTextKey(e) {
   return latched.size === 0 || [...latched].every((c) => c.startsWith("Shift"));
 }
 
+// Tasten mit Namen (gleich auf allen Layouts) – auch Ziffernblock ohne NumLock
+const NAMED = new Set(["Enter", "Backspace", "Tab", "Escape", "Delete", "Insert", "Home", "End", "PageUp", "PageDown",
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "CapsLock", "NumLock", "Pause", "PrintScreen", "ContextMenu",
+  ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`)]);
+
+function codeFor(e) {
+  if (NAMED.has(e.key)) return e.key;
+  // Buchstaben/Ziffern nach Layout des Supporters (Strg+Z bleibt Strg+Z, auch bei QWERTZ)
+  if (/^[a-z0-9]$/i.test(e.key)) return `Char:${e.key.toLowerCase()}`;
+  if (e.key === " ") return "Space";
+  return e.code;
+}
+
 window.addEventListener("keydown", (e) => {
-  if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
+  if (e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement)) return;
   if (!view) return;
+  // Tottasten und Eingabemethoden: das Zeichen kommt fertig über „compositionend“/„input“
+  if (e.key === "Dead" || e.isComposing || e.keyCode === 229) return;
   e.preventDefault();
-  if (MOD_CODES.includes(e.code) || e.key === "Dead" || e.isComposing) return;
+  if (MOD_CODES.includes(e.code)) return;
   if (isTextKey(e)) {
     input({ t: "text", text: e.key });
     releaseLatched();
   } else {
-    tap(e.code, e);
+    tap(codeFor(e), e);
   }
 }, true);
 window.addEventListener("keyup", (e) => {
-  if (view && !(e.target instanceof HTMLSelectElement)) e.preventDefault();
+  if (view && !(e.target instanceof HTMLSelectElement) && !e.isComposing) e.preventDefault();
 }, true);
+let composing = false;
+ime.addEventListener("compositionstart", () => { composing = true; });
+ime.addEventListener("compositionend", (e) => {
+  if (e.data) input({ t: "text", text: e.data });
+  ime.value = "";
+  setTimeout(() => { composing = false; }, 50);
+});
+ime.addEventListener("input", (e) => {
+  // Windows: Zeichen nach Tottaste kommt ohne Komposition direkt an
+  if (!composing && !e.isComposing && ime.value) {
+    input({ t: "text", text: ime.value });
+    ime.value = "";
+  }
+});
+canvas.addEventListener("click", () => ime.focus());
+window.addEventListener("focus", () => ime.focus());
 
 // Sondertasten-Leiste
 $("#keys-toggle").onclick = () => {
@@ -505,7 +540,7 @@ for (const b of document.querySelectorAll("#keys button")) {
       releaseLatched();
       input({ t: "special", name: b.dataset.special });
     }
-    canvas.focus();
+    ime.focus();
   };
 }
 
@@ -521,4 +556,4 @@ window.addEventListener("beforeunload", detach);
 renderKeys();
 refreshSessions();
 setInterval(refreshSessions, 1000);
-canvas.focus();
+ime.focus();

@@ -51,12 +51,16 @@ pub async fn write_packet<W: AsyncWrite + Unpin>(w: &mut W, data: &[u8]) -> std:
 }
 
 /// Lifeline-App am Host stellt Bildschirm und Eingaben bereit
-pub async fn serve_helper<R, W>(state: Arc<AgentState>, reader: R, mut writer: W)
-where
+pub async fn serve_helper<R, W>(
+    state: Arc<AgentState>,
+    token: u64,
+    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    reader: R,
+    mut writer: W,
+) where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin,
 {
-    let (token, mut rx) = state.sessions.attach_helper();
     let mut incoming = spawn_reader(reader);
     tracing::info!("Bildschirm-Helfer verbunden");
     loop {

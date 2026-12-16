@@ -10,6 +10,7 @@ mod session;
 mod state;
 mod sysinfo_collect;
 mod wan;
+mod winsession;
 
 use std::path::{Path, PathBuf};
 
@@ -57,6 +58,11 @@ enum Command {
         state: String,
         #[arg(long)]
         port: Option<u16>,
+    },
+    /// Rechner sperren, wenn die letzte Fernwartung endet
+    LockAfter {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
     },
     /// Geräte-Passwörter verwalten
     Password {
@@ -188,6 +194,7 @@ pub async fn run_agent(dir: PathBuf) -> anyhow::Result<()> {
         r = ipc::serve(state.clone()) => r.context("Lokale Schnittstelle beendet"),
         r = wan::run_forever(state.clone()) => r,
         r = lan::run(state.clone()) => r.context("LAN-Modus beendet"),
+        r = winsession::run(state.clone()) => r,
     }
 }
 
@@ -219,6 +226,14 @@ async fn async_main(command: Command, dir: PathBuf) -> anyhow::Result<()> {
             }
             cfg.save(&dir)?;
             println!("LAN-Modus {}.", if cfg.lan.enabled { "aktiviert" } else { "deaktiviert" });
+            ipc::notify_reload(&dir).await;
+            Ok(())
+        }
+        Command::LockAfter { state } => {
+            let mut cfg = AgentConfig::load_or_create(&dir)?;
+            cfg.lock_after_session = state == "on";
+            cfg.save(&dir)?;
+            println!("Sperren nach Sitzungsende {}.", if cfg.lock_after_session { "an" } else { "aus" });
             ipc::notify_reload(&dir).await;
             Ok(())
         }

@@ -2,7 +2,11 @@
 //! Dienst Bildschirm und Eingaben zur Verfügung (der Dienst selbst läuft als
 //! root/SYSTEM ohne Zugriff auf den Bildschirm des Benutzers).
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use lifeline_protocol::{
     local::{HelperIn, HelperOut, StreamKind},
@@ -10,18 +14,40 @@ use lifeline_protocol::{
 };
 use tokio::sync::mpsc;
 
-use crate::{capture, input::Input, perm, stream};
+use crate::{capture, clip::Clip, desk, input::Input, perm, stream};
 
 /// Stream-Nummer, die der Viewer für Screenshots in voller Auflösung nutzt
 pub const SCREENSHOT_STREAM: u8 = 250;
 
+/// Helfer in der Lifeline-App (Benutzersitzung). Unter Windows nur Ersatz,
+/// falls der Dienst keinen SYSTEM-Helfer starten konnte.
 pub fn spawn() {
     tauri::async_runtime::spawn(async {
         loop {
-            if let Ok((reader, writer)) = stream::open(StreamKind::DesktopHelper).await {
+            if let Ok((reader, writer)) = stream::open(StreamKind::DesktopHelper { system: false }).await {
                 run(reader, writer).await;
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    });
+}
+
+/// `Lifeline.exe --desktop-helper`: vom Windows-Dienst als SYSTEM gestartet,
+/// ohne Fenster. Endet, wenn der Dienst nicht mehr erreichbar ist.
+pub fn run_standalone() {
+    desk::dpi_aware();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("Laufzeit");
+    rt.block_on(async {
+        let mut last_ok = Instant::now();
+        loop {
+            if let Ok((reader, writer)) = stream::open(StreamKind::DesktopHelper { system: true }).await {
+                run(reader, writer).await;
+                last_ok = Instant::now();
+            }
+            if last_ok.elapsed() > Duration::from_secs(30) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
 }
@@ -46,6 +72,9 @@ async fn run(mut reader: stream::Reader, mut writer: stream::Writer) {
     let mut input: Option<Input> = None;
     let mut monitors: Vec<MonitorInfo> = Vec::new();
     let mut input_warned: HashMap<String, bool> = HashMap::new();
+    // Sitzungen mit Steuern-Recht bekommen die Zwischenablage
+    let control_sessions: Arc<Mutex<HashSet<String>>> = Default::default();
+    let mut clip: Option<Clip> = None;
 
     while let Some(pkt) = stream::read_packet(&mut reader).await {
         let Ok(cmd) = serde_json::from_slice::<HelperIn>(&pkt) else { continue };
@@ -53,8 +82,34 @@ async fn run(mut reader: stream::Reader, mut writer: stream::Writer) {
             HelperIn::Ended { session } => {
                 captures.retain(|(s, _), _| s != &session);
                 input_warned.remove(&session);
+                let empty = {
+                    let mut set = control_sessions.lock().expect("lock");
+                    set.remove(&session);
+                    set.is_empty()
+                };
+                if empty {
+                    clip = None;
+                }
             }
-            HelperIn::Session { session, msg, control } => match msg {
+            HelperIn::Lock => {
+                tokio::task::spawn_blocking(desk::lock_screen);
+            }
+            HelperIn::Session { session, msg, control } => {
+                if control && control_sessions.lock().expect("lock").insert(session.clone()) && clip.is_none() {
+                    let sessions = control_sessions.clone();
+                    let out = out_tx.clone();
+                    clip = Some(Clip::start(move |text| {
+                        for s in sessions.lock().expect("lock").iter() {
+                            reply(&out, s, Msg::Clipboard { text: text.clone() });
+                        }
+                    }));
+                }
+                match msg {
+                Msg::Clipboard { text } if control => {
+                    if let Some(c) = &clip {
+                        c.set(text);
+                    }
+                }
                 Msg::MonitorsRequest => {
                     monitors = tokio::task::spawn_blocking(capture::monitors).await.unwrap_or_default();
                     reply(&out_tx, &session, Msg::Monitors { os: std::env::consts::OS.into(), list: monitors.clone() });
@@ -97,7 +152,8 @@ async fn run(mut reader: stream::Reader, mut writer: stream::Writer) {
                     input.get_or_insert_with(Input::start).send(ev, monitors.clone());
                 }
                 _ => {}
-            },
+                }
+            }
         }
     }
     drop(captures);
