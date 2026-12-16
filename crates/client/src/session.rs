@@ -815,9 +815,9 @@ async fn run_host(
             state.sessions.close(&id, &reason);
             report(&state, &id, SessionEventKind::Ended, Some(method), &peer_name);
 
-            // Rotierendes Passwort nach Verwendung erneuern
-            if method == "rotating" {
-                let _ = state.rotate_password();
+            // Nach jeder erfolgreichen Sitzung (Passwort, Anfrage oder Konto) neues Passwort
+            if let Err(e) = state.rotate_password() {
+                tracing::warn!("Passwort konnte nach der Sitzung nicht erneuert werden: {e:#}");
             }
         }
         Err(reason) => {

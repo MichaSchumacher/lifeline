@@ -294,7 +294,8 @@ async function answer(accept) {
   const id = $("#approval").dataset.session;
   if (!id) return;
   $("#approval").classList.add("hidden");
-  try { st = await invoke("approve", { sessionId: id, accept }); } catch (e) { error(String(e)); }
+  try { st = await invoke("approve", { sessionId: id, accept }); }
+  catch (e) { toast(`Antwort nicht übernommen: ${e}`); }
   render();
 }
 $("#approval-allow").onclick = () => answer(true);

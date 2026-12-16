@@ -76,7 +76,7 @@ Auch im WAN-Modus bleibt der Datenverkehr im LAN, wenn beide Geräte im selben N
       verifizierter Name am Host, Direktzugriff bei Steuern-Recht, Rechte gehen mit in die Sitzung
 - [x] Badge am Host (immer im Vordergrund, Konto, Timer, Trennen, einklappbar), mehrere Supporter gleichzeitig
 - [x] Tabs für mehrere Sitzungen, × beendet Sitzung und Tab
-- [x] Rotierendes Passwort wird nach der Sitzung erneuert, Sperre nach 5 Fehlversuchen
+- [x] Rotierendes Passwort wird nach jeder erfolgreichen Sitzung erneuert (Passwort, Anfrage oder Konto), Sperre nach 5 Fehlversuchen
 - [x] Installer mit eingebautem Dienst (Windows-Setup, macOS-.pkg, Linux-.deb)
 
 ## Geplant (Phase 4–5)

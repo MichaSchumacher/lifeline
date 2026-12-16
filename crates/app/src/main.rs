@@ -304,6 +304,9 @@ fn elevated(cli: &str, args: &[String]) -> Result<std::process::Output, String> 
 // ---------------------------------------------------------------------------
 
 fn show_main(app: &AppHandle) {
+    // macOS: App ohne Dock-Symbol muss aktiviert werden, sonst geht der erste Klick ins Leere
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
