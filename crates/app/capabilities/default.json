@@ -1,9 +1,16 @@
 {
   "identifier": "default",
   "description": "Rechte des Hauptfensters",
-  "windows": ["main", "badge"],
+  "windows": [
+    "main",
+    "badge",
+    "viewer",
+    "mon-*"
+  ],
   "permissions": [
     "core:default",
-    "core:window:allow-start-dragging"
+    "core:window:allow-start-dragging",
+    "core:event:default",
+    "dialog:allow-open"
   ]
 }

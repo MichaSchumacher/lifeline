@@ -252,7 +252,31 @@ function renderSession(s) {
     : `${STATE_TEXT[s.state] || s.state}${extra ? " · " + extra : ""}`;
   $("#chat-form").classList.toggle("hidden", s.state !== "connected");
   $("#session-close").textContent = s.state === "closed" ? "Schließen" : "Beenden";
+  $("#session-screen").classList.toggle("hidden", !(s.role === "viewer" && s.state === "connected"));
 }
+
+$("#session-screen").onclick = () => {
+  if (currentSession) invoke("viewer_open", { sessionId: currentSession }).catch((e) => error(String(e)));
+};
+
+// --- Systemberechtigungen (macOS) -------------------------------------------------
+async function renderPermissions() {
+  let p;
+  try { p = await invoke("permissions"); } catch { return; }
+  $("#perm-row").classList.toggle("hidden", !p.needed);
+  if (!p.needed) return;
+  for (const [key, ok] of [["screen", p.screen], ["input", p.input]]) {
+    const label = $(`#perm-${key}`);
+    label.classList.toggle("ok", ok);
+    label.classList.toggle("missing", !ok);
+    document.querySelector(`[data-perm=${key}]`).classList.toggle("hidden", ok);
+  }
+}
+for (const b of document.querySelectorAll("[data-perm]")) {
+  b.onclick = () => invoke("open_permission", { kind: b.dataset.perm });
+}
+renderPermissions();
+setInterval(renderPermissions, 5000);
 
 function addChat(lines) {
   const box = $("#chat");

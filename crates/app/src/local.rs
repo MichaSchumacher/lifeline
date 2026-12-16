@@ -4,7 +4,7 @@ use lifeline_protocol::local::{Request, Response, Status};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 #[cfg(unix)]
-fn socket_path() -> std::path::PathBuf {
+pub(crate) fn socket_path() -> std::path::PathBuf {
     if let Ok(p) = std::env::var("LIFELINE_SOCKET") {
         return p.into();
     }

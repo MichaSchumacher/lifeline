@@ -117,6 +117,8 @@ pub struct DeviceInfo {
 
 /// Agent kann Sitzungen (Phase 3: Handshake, Passwort/Anfrage, Chat)
 pub const CAP_SESSIONS: &str = "sessions-v1";
+/// Bildschirmübertragung und Fernsteuerung
+pub const CAP_SCREEN: &str = "screen-v1";
 
 // ---------------------------------------------------------------------------
 // Registrierung (HTTP)
@@ -445,6 +447,111 @@ pub mod session {
         Chat { text: String, ts: u64 },
         Ping,
         Bye { reason: String },
+
+        // --- Bildschirm & Steuerung (Phase 4) -------------------------------
+        /// Supporter: Liste der Bildschirme anfordern
+        MonitorsRequest,
+        /// Host: Bildschirme des Geräts
+        Monitors { os: String, list: Vec<MonitorInfo> },
+        /// Supporter: Bildübertragung starten/ändern. `stream` unterscheidet
+        /// mehrere Fenster (z. B. jeder Monitor in einem eigenen Fenster).
+        ScreenStart {
+            stream: u8,
+            #[serde(default)]
+            monitor: Option<String>,
+            /// Maximale Breite in Pixeln (Fenstergröße × Pixeldichte)
+            max_width: u32,
+            /// JPEG-Qualität 30–95
+            quality: u8,
+        },
+        ScreenStop { stream: u8 },
+        /// Supporter: Bild `seq` ist angekommen und gezeichnet (Flusskontrolle)
+        FrameAck { stream: u8, seq: u32 },
+        /// Host: Bild kann nicht übertragen werden (z. B. fehlende Berechtigung)
+        ScreenError {
+            #[serde(default)]
+            stream: Option<u8>,
+            reason: String,
+        },
+        /// Supporter: Maus/Tastatur
+        Input { ev: InputEvent },
+        /// Host: Hinweis an den Supporter (z. B. Steuerung nicht erlaubt)
+        Notice { text: String },
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct MonitorInfo {
+        pub id: String,
+        pub name: String,
+        pub x: i32,
+        pub y: i32,
+        pub width: u32,
+        pub height: u32,
+        pub scale: f32,
+        pub primary: bool,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(tag = "t", rename_all = "snake_case")]
+    pub enum InputEvent {
+        /// Position relativ zum Monitor (0.0–1.0)
+        MouseMove { monitor: String, x: f32, y: f32 },
+        MouseButton { button: MouseButton, down: bool },
+        Wheel { dx: i32, dy: i32 },
+        /// Physische Taste (`KeyboardEvent.code`, z. B. "KeyA", "ControlLeft", "MetaLeft")
+        Key { code: String, down: bool },
+        /// Zeichen eingeben (unabhängig vom Tastaturlayout)
+        Text { text: String },
+        /// Sondertaste der Tastenleiste (z. B. "copilot", "altgr", "ctrl_alt_del")
+        Special { name: String },
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum MouseButton {
+        Left,
+        Right,
+        Middle,
+    }
+
+    impl Msg {
+        /// Nachrichten, die der Supporter an den Bildschirm-Helfer des Hosts schickt
+        pub fn is_desktop_request(&self) -> bool {
+            matches!(
+                self,
+                Msg::MonitorsRequest
+                    | Msg::ScreenStart { .. }
+                    | Msg::ScreenStop { .. }
+                    | Msg::FrameAck { .. }
+                    | Msg::Input { .. }
+            )
+        }
+
+        /// Nachrichten des Hosts an das Bildschirmfenster des Supporters
+        pub fn is_desktop_reply(&self) -> bool {
+            matches!(self, Msg::Monitors { .. } | Msg::ScreenError { .. } | Msg::Notice { .. })
+        }
+    }
+
+    /// Binäre Bildpakete (statt JSON): erstes Byte `MEDIA_FRAME`, dann
+    /// Stream (1), Sequenz (4), Breite (2), Höhe (2), danach JPEG-Daten.
+    pub const MEDIA_FRAME: u8 = 0x01;
+    pub const MEDIA_HEADER: usize = 10;
+
+    pub fn encode_frame(stream: u8, seq: u32, width: u16, height: u16, jpeg: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(MEDIA_HEADER + jpeg.len());
+        out.push(MEDIA_FRAME);
+        out.push(stream);
+        out.extend_from_slice(&seq.to_be_bytes());
+        out.extend_from_slice(&width.to_be_bytes());
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(jpeg);
+        out
+    }
+
+    /// Ein Paket ist entweder JSON (`{` …) oder ein Binärpaket
+    pub fn is_binary(plain: &[u8]) -> bool {
+        plain.first().is_some_and(|b| *b != b'{')
     }
 }
 
@@ -528,7 +635,67 @@ pub mod local {
         SessionClose { session_id: String },
         /// Host: Anfrage zulassen oder ablehnen
         Approve { session_id: String, accept: bool },
+        /// Verbindung bleibt offen und wird zum Datenstrom (4-Byte-Längenpräfix,
+        /// JSON- oder Binärpakete) – siehe [`StreamKind`]
+        Stream { kind: StreamKind },
     }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum StreamKind {
+        /// Die App in der Benutzersitzung stellt Bildschirm und Eingaben bereit
+        DesktopHelper,
+        /// Ein Bildschirmfenster des Supporters hängt sich an eine Sitzung
+        View { session_id: String },
+    }
+
+    /// Dienst → Bildschirm-Helfer
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    pub enum HelperIn {
+        /// Nachricht des Supporters aus einer Sitzung
+        Session {
+            session: String,
+            msg: super::session::Msg,
+            /// darf steuern (sonst nur ansehen)
+            control: bool,
+        },
+        /// Sitzung beendet → alle Übertragungen dieser Sitzung stoppen
+        Ended { session: String },
+    }
+
+    /// Bildschirm-Helfer → Dienst (JSON; Bilder als Binärpaket
+    /// `HELPER_MEDIA`, Länge der Sitzungs-ID, Sitzungs-ID, Bildpaket)
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct HelperOut {
+        pub session: String,
+        pub msg: super::session::Msg,
+    }
+
+    pub const HELPER_MEDIA: u8 = 0x02;
+
+    pub fn encode_helper_media(session: &str, frame: &[u8]) -> Vec<u8> {
+        let sid = session.as_bytes();
+        let mut out = Vec::with_capacity(2 + sid.len() + frame.len());
+        out.push(HELPER_MEDIA);
+        out.push(sid.len().min(255) as u8);
+        out.extend_from_slice(&sid[..sid.len().min(255)]);
+        out.extend_from_slice(frame);
+        out
+    }
+
+    /// → (Sitzungs-ID, Bildpaket)
+    pub fn decode_helper_media(data: &[u8]) -> Option<(&str, &[u8])> {
+        if data.len() < 2 || data[0] != HELPER_MEDIA {
+            return None;
+        }
+        let n = data[1] as usize;
+        let sid = std::str::from_utf8(data.get(2..2 + n)?).ok()?;
+        Some((sid, data.get(2 + n..)?))
+    }
+
+    /// Größte Paketlänge auf dem lokalen Datenstrom
+    pub const STREAM_MAX: usize = 32 * 1024 * 1024;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]

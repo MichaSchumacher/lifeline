@@ -3,7 +3,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use lifeline_protocol::local::{Request, Response};
+use lifeline_protocol::local::{Request, Response, StreamKind};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::state::AgentState;
@@ -98,6 +98,7 @@ async fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
             state.sessions.request_close(&session_id);
             ok_status(state)
         }
+        Request::Stream { .. } => err("Datenstrom hier nicht möglich"),
         Request::Approve { session_id, accept } => {
             if state.sessions.answer(&session_id, accept) {
                 ok_status(state)
@@ -110,12 +111,39 @@ async fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
 
 async fn serve_conn<S>(state: Arc<AgentState>, stream: S)
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (read, mut write) = tokio::io::split(stream);
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let resp = match serde_json::from_str::<Request>(&line) {
+            Ok(Request::Stream { kind }) => {
+                // Verbindung wird zum Datenstrom
+                let check = match &kind {
+                    StreamKind::DesktopHelper => Ok(None),
+                    StreamKind::View { session_id } => state.sessions.attach_view(session_id).map(Some),
+                };
+                match check {
+                    Ok(view_rx) => {
+                        let mut out = serde_json::to_string(&ok_status(&state)).unwrap_or_default();
+                        out.push('\n');
+                        if write.write_all(out.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let reader = lines.into_inner();
+                        match kind {
+                            StreamKind::DesktopHelper => crate::desktop::serve_helper(state, reader, write).await,
+                            StreamKind::View { session_id } => {
+                                if let Some(rx) = view_rx {
+                                    crate::desktop::serve_view(state, session_id, rx, reader, write).await;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    Err(e) => err(format!("{e:#}")),
+                }
+            }
             Ok(req) => handle_request(&state, req).await,
             Err(e) => err(format!("Ungültige Anfrage: {e}")),
         };

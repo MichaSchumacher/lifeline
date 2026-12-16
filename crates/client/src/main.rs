@@ -1,6 +1,7 @@
 //! Lifeline-Client (Host- bzw. Full-Variante): Hintergrunddienst + Kommandozeile.
 
 mod config;
+mod desktop;
 mod ipc;
 mod lan;
 mod secrets;

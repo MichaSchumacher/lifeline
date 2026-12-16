@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lifeline – Fernwartung</title>
+  <link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+  <div id="bar" class="bar">
+    <div id="tabs" class="tabs"></div>
+    <div class="tools">
+      <span id="timer" class="timer mono" title="Sitzungsdauer"></span>
+      <div id="monitors" class="group" aria-label="Bildschirme"></div>
+      <button id="popout" class="tool" title="Diesen Bildschirm in eigenem Fenster öffnen">⧉</button>
+      <select id="quality" class="tool" title="Bildqualität">
+        <option value="auto">Automatisch</option>
+        <option value="high">Hohe Qualität</option>
+        <option value="fast">Schnell</option>
+      </select>
+      <button id="keys-toggle" class="tool" title="Sondertasten einblenden">⌨︎ Tasten</button>
+      <button id="shot" class="tool" title="Screenshot in voller Auflösung speichern">📷</button>
+      <button id="shot-dir" class="tool small" title="Speicherort für Screenshots wählen">…</button>
+      <label id="cmdmap-wrap" class="tool check hidden" title="⌘-Kombinationen als Strg senden (z. B. ⌘C → Strg+C)">
+        <input type="checkbox" id="cmdmap" checked> ⌘→Strg
+      </label>
+      <span id="viewonly" class="pill hidden" title="Dein Konto darf auf diesem Gerät nur zusehen">Nur ansehen</span>
+    </div>
+  </div>
+
+  <div id="keys" class="keys hidden">
+    <button data-mod="MetaLeft" data-os="macos">⌘ Command</button>
+    <button data-mod="AltLeft" data-os="macos">⌥ Option</button>
+    <button data-mod="ControlLeft" data-os="macos">⌃ Control</button>
+    <button data-mod="MetaLeft" data-os="windows linux">⊞ Windows</button>
+    <button data-special="copilot" data-os="windows">Copilot</button>
+    <button data-mod="ControlLeft" data-os="windows linux">Strg</button>
+    <button data-mod="AltLeft" data-os="windows linux">Alt</button>
+    <button data-mod="AltRight" data-os="windows linux">AltGr</button>
+    <button data-mod="ShiftLeft">⇧ Umschalt</button>
+    <span class="sep"></span>
+    <button data-key="Escape">Esc</button>
+    <button data-key="Tab">Tab</button>
+    <button data-key="Delete">Entf</button>
+    <button data-key="PrintScreen" data-os="windows linux">Druck</button>
+    <span class="sep"></span>
+    <button data-special="start" title="Startmenü bzw. Spotlight">Start</button>
+    <button data-special="taskmanager" title="Task-Manager bzw. Sofort beenden">Task-Manager</button>
+    <button data-special="lock" title="Bildschirm sperren">Sperren</button>
+  </div>
+
+  <main id="stage" class="stage">
+    <canvas id="screen" tabindex="0"></canvas>
+    <div id="overlay" class="overlay">Verbinde mit dem Bildschirm …</div>
+  </main>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="viewer.js"></script>
+</body>
+</html>

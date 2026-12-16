@@ -19,6 +19,11 @@ serde_json.workspace = true
 tokio.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+base64.workspace = true
+xcap = "0.10"
+enigo = "0.6"
+jpeg-encoder = "0.7"
 
 [features]
 # Lädt die Oberfläche aus dem eingebetteten ui/-Ordner (auch bei `cargo run`).

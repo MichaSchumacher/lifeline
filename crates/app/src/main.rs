@@ -3,7 +3,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod capture;
+mod helper;
+mod input;
 mod local;
+mod perm;
+mod stream;
+mod viewer;
 
 use std::{process::Command, time::Duration};
 
@@ -329,6 +335,7 @@ fn show_main(app: &AppHandle) {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_autostart,
             set_autostart,
@@ -338,6 +345,15 @@ fn main() {
             session_close,
             approve,
             address_book,
+            viewer::viewer_open,
+            viewer::monitor_window,
+            viewer::view_attach,
+            viewer::view_send,
+            viewer::view_detach,
+            viewer::save_screenshot,
+            viewer::default_screenshot_dir,
+            viewer::permissions,
+            viewer::open_permission,
             set_support_name,
             login,
             logout,
@@ -354,6 +370,9 @@ fn main() {
             // Reine Menüleisten-App ohne Dock-Symbol
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            // Bildschirm & Eingaben für Fernwartung bereitstellen
+            helper::spawn();
 
             // Beim allerersten Start der installierten App: Autostart beim Login einschalten.
             // (Nicht bei Entwicklungs-Builds, sonst landet die Test-Binary im Login.)
@@ -394,6 +413,7 @@ fn main() {
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut shown_request: Option<String> = None;
+                let mut opened_viewers: std::collections::HashSet<String> = Default::default();
                 let mut tick: u32 = 0;
                 loop {
                     let status = local::request(Request::Status).await;
@@ -404,6 +424,15 @@ fn main() {
                                 && s.state == lifeline_protocol::local::SessionState::Connected
                         }).count();
                         update_badge(&app_handle, hosts);
+                        // Neue eigene Fernwartung → Bildschirmfenster öffnen
+                        for s in st.sessions.iter().filter(|s| {
+                            s.role == lifeline_protocol::local::SessionRole::Viewer
+                                && s.state == lifeline_protocol::local::SessionState::Connected
+                        }) {
+                            if opened_viewers.insert(s.id.clone()) {
+                                viewer::open(&app_handle, &s.id);
+                            }
+                        }
                     }
                     // Neue Verbindungsanfrage → Fenster sofort zeigen
                     if let Ok(st) = &status {

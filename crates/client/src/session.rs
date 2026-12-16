@@ -7,7 +7,9 @@
 //!    Server bzw. Netzwerk sehen danach nur noch verschlüsselte Bytes.
 //! 3. Anmeldung beim Host: Passwort (rotierend/fest) oder Anfrage, die der
 //!    Benutzer mit Ja/Nein beantwortet.
-//! 4. Sitzung: Chat (Phase 3), Bild/Eingabe folgen in Phase 4.
+//! 4. Sitzung: Chat, Bildschirm und Fernsteuerung. Bild und Eingaben laufen am
+//!    Host über die Lifeline-App in der Benutzersitzung (Bildschirm-Helfer),
+//!    weil der Dienst selbst (root/SYSTEM) keinen Bildschirm sieht.
 
 use std::{
     collections::HashMap,
@@ -25,7 +27,7 @@ use futures_util::{
 };
 use hkdf::Hkdf;
 use lifeline_protocol::{
-    local::{ChatLine, PendingApproval, SessionInfo, SessionRole, SessionState},
+    local::{ChatLine, HelperIn, PendingApproval, SessionInfo, SessionRole, SessionState},
     session::{self, Hello, HelloAck, Msg, HANDSHAKE_VERSION},
     AccountInfo, AgentMessage, ClientKind, DeviceId, LanRequest, Rights, ServerMessage,
     SessionEventKind, SessionKind, PROTOCOL_VERSION,
@@ -159,22 +161,38 @@ fn nonce(ctr: u64) -> [u8; 12] {
 impl SecureChannel {
     fn seal(&mut self, msg: &Msg) -> anyhow::Result<Vec<u8>> {
         let plain = serde_json::to_vec(msg)?;
+        self.seal_bytes(&plain)
+    }
+
+    fn seal_bytes(&mut self, plain: &[u8]) -> anyhow::Result<Vec<u8>> {
         let n = nonce(self.send_ctr);
         self.send_ctr += 1;
         self.send
-            .encrypt(Nonce::from_slice(&n), plain.as_ref())
+            .encrypt(Nonce::from_slice(&n), plain)
             .map_err(|_| anyhow!("Verschlüsselung fehlgeschlagen"))
     }
 
-    fn open(&mut self, data: &[u8]) -> anyhow::Result<Msg> {
+    fn open_bytes(&mut self, data: &[u8]) -> anyhow::Result<Vec<u8>> {
         let n = nonce(self.recv_ctr);
         let plain = self
             .recv
             .decrypt(Nonce::from_slice(&n), data)
             .map_err(|_| anyhow!("Nachricht manipuliert oder falscher Schlüssel"))?;
         self.recv_ctr += 1;
+        Ok(plain)
+    }
+
+    fn open(&mut self, data: &[u8]) -> anyhow::Result<Msg> {
+        let plain = self.open_bytes(data)?;
         Ok(serde_json::from_slice(&plain)?)
     }
+}
+
+/// Was in eine laufende Sitzung geschickt wird
+enum Out {
+    Msg(Msg),
+    /// Fertiges Binärpaket (Bild)
+    Raw(Vec<u8>),
 }
 
 fn derive(shared: &[u8], transcript_id: &str, viewer_eph: &[u8], host_eph: &[u8]) -> ([u8; 32], [u8; 32]) {
@@ -321,8 +339,12 @@ struct Entry {
     info: SessionInfo,
     chat: Vec<ChatLine>,
     next_seq: u64,
-    tx: Option<mpsc::UnboundedSender<Msg>>,
+    tx: Option<mpsc::UnboundedSender<Out>>,
     closed_at: Option<Instant>,
+    /// Bildschirmfenster des Supporters (Viewer-Seite)
+    views: Vec<mpsc::UnboundedSender<Vec<u8>>>,
+    /// Hinweis „nur ansehen“ schon geschickt
+    view_only_noticed: bool,
 }
 
 struct Pending {
@@ -337,13 +359,23 @@ pub struct Sessions {
     pending: Mutex<HashMap<String, Pending>>,
     requests: Mutex<HashMap<String, oneshot::Sender<ServerMessage>>>,
     failures: Mutex<Vec<Instant>>,
+    /// Bildschirm-Helfer (Lifeline-App in der Benutzersitzung) – (Kennung, Kanal)
+    helper: Mutex<Option<(u64, mpsc::UnboundedSender<Vec<u8>>)>>,
 }
 
 impl Sessions {
     fn add(&self, info: SessionInfo) {
         self.entries.lock().expect("lock").insert(
             info.id.clone(),
-            Entry { info, chat: Vec::new(), next_seq: 1, tx: None, closed_at: None },
+            Entry {
+                info,
+                chat: Vec::new(),
+                next_seq: 1,
+                tx: None,
+                closed_at: None,
+                views: Vec::new(),
+                view_only_noticed: false,
+            },
         );
     }
 
@@ -353,7 +385,7 @@ impl Sessions {
         }
     }
 
-    fn set_tx(&self, id: &str, tx: mpsc::UnboundedSender<Msg>) {
+    fn set_tx(&self, id: &str, tx: mpsc::UnboundedSender<Out>) {
         if let Some(e) = self.entries.lock().expect("lock").get_mut(id) {
             e.tx = Some(tx);
         }
@@ -374,9 +406,146 @@ impl Sessions {
                 e.info.reason = Some(reason.to_string());
             }
             e.tx = None;
+            e.views.clear();
             e.closed_at.get_or_insert_with(Instant::now);
+            if e.info.role == SessionRole::Host {
+                self.to_helper(&HelperIn::Ended { session: id.to_string() });
+            }
         }
         self.pending.lock().expect("lock").remove(id);
+    }
+
+    // --- Bildschirm: Viewer-Seite -------------------------------------------------
+
+    /// Bildschirmfenster an eine eigene (Supporter-)Sitzung hängen
+    pub fn attach_view(&self, id: &str) -> anyhow::Result<mpsc::UnboundedReceiver<Vec<u8>>> {
+        let mut map = self.entries.lock().expect("lock");
+        let e = map.get_mut(id).ok_or_else(|| anyhow!("Sitzung unbekannt"))?;
+        if e.info.role != SessionRole::Viewer {
+            bail!("Nur für eigene Fernwartungs-Sitzungen");
+        }
+        if e.tx.is_none() || e.info.state != SessionState::Connected {
+            bail!("Sitzung ist nicht verbunden");
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        e.views.push(tx);
+        Ok(rx)
+    }
+
+    /// Nachricht eines Bildschirmfensters in die Sitzung geben
+    pub fn from_view(&self, id: &str, msg: Msg) -> anyhow::Result<()> {
+        if !msg.is_desktop_request() {
+            bail!("Nachricht nicht erlaubt");
+        }
+        let map = self.entries.lock().expect("lock");
+        let e = map.get(id).ok_or_else(|| anyhow!("Sitzung unbekannt"))?;
+        let tx = e.tx.as_ref().ok_or_else(|| anyhow!("Sitzung beendet"))?;
+        tx.send(Out::Msg(msg)).map_err(|_| anyhow!("Sitzung beendet"))
+    }
+
+    fn to_views(&self, id: &str, plain: Vec<u8>) {
+        if let Some(e) = self.entries.lock().expect("lock").get_mut(id) {
+            e.views.retain(|v| v.send(plain.clone()).is_ok());
+        }
+    }
+
+    // --- Bildschirm: Host-Seite ---------------------------------------------------
+
+    pub fn attach_helper(&self) -> (u64, mpsc::UnboundedReceiver<Vec<u8>>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let token = rand::random::<u64>();
+        *self.helper.lock().expect("lock") = Some((token, tx));
+        (token, rx)
+    }
+
+    pub fn detach_helper(&self, token: u64) {
+        let mut h = self.helper.lock().expect("lock");
+        if h.as_ref().is_some_and(|(t, _)| *t == token) {
+            *h = None;
+        }
+    }
+
+    pub fn helper_connected(&self) -> bool {
+        self.helper.lock().expect("lock").as_ref().is_some_and(|(_, tx)| !tx.is_closed())
+    }
+
+    fn to_helper(&self, msg: &HelperIn) -> bool {
+        let Ok(bytes) = serde_json::to_vec(msg) else { return false };
+        match self.helper.lock().expect("lock").as_ref() {
+            Some((_, tx)) => tx.send(bytes).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Antwort des Helfers (JSON) an den Supporter einer Host-Sitzung
+    pub fn from_helper(&self, session: &str, msg: Msg) {
+        if !msg.is_desktop_reply() {
+            return;
+        }
+        self.send_host(session, Out::Msg(msg));
+    }
+
+    /// Bild des Helfers an den Supporter einer Host-Sitzung
+    pub fn from_helper_media(&self, session: &str, frame: Vec<u8>) {
+        if frame.first() == Some(&session::MEDIA_FRAME) {
+            self.send_host(session, Out::Raw(frame));
+        }
+    }
+
+    fn send_host(&self, session: &str, out: Out) {
+        let map = self.entries.lock().expect("lock");
+        if let Some(e) = map.get(session) {
+            if e.info.role == SessionRole::Host && e.info.state == SessionState::Connected {
+                if let Some(tx) = &e.tx {
+                    let _ = tx.send(out);
+                }
+            }
+        }
+    }
+
+    /// Wunsch des Supporters an den Bildschirm dieses Hosts – mit Rechteprüfung
+    fn host_desktop_request(&self, id: &str, msg: Msg) {
+        let (rights, notice_view_only) = {
+            let mut map = self.entries.lock().expect("lock");
+            let Some(e) = map.get_mut(id) else { return };
+            let rights = e.info.rights.unwrap_or_default();
+            let first = matches!(msg, Msg::Input { .. }) && !rights.control && !e.view_only_noticed;
+            if first {
+                e.view_only_noticed = true;
+            }
+            (rights, first)
+        };
+        match &msg {
+            Msg::ScreenStart { stream, .. } if !rights.view => {
+                self.send_host(id, Out::Msg(Msg::ScreenError {
+                    stream: Some(*stream),
+                    reason: "Dein Konto darf den Bildschirm dieses Geräts nicht sehen".into(),
+                }));
+                return;
+            }
+            Msg::Input { .. } if !rights.control => {
+                if notice_view_only {
+                    self.send_host(id, Out::Msg(Msg::Notice {
+                        text: "Nur ansehen – Maus und Tastatur werden nicht übertragen".into(),
+                    }));
+                }
+                return;
+            }
+            _ => {}
+        }
+        let stream = match &msg {
+            Msg::ScreenStart { stream, .. } => Some(*stream),
+            _ => None,
+        };
+        let sent = self.to_helper(&HelperIn::Session { session: id.to_string(), msg, control: rights.control });
+        if !sent {
+            self.send_host(id, Out::Msg(Msg::ScreenError {
+                stream,
+                reason: "Auf dem Gerät läuft die Lifeline-App nicht – der Bildschirm ist erst sichtbar, \
+                         wenn dort jemand angemeldet ist und Lifeline läuft"
+                    .into(),
+            }));
+        }
     }
 
     /// Sitzungen für die Statusanzeige (beendete noch 60 s, damit die App den Grund zeigen kann)
@@ -418,7 +587,7 @@ impl Sessions {
             }
             e.tx.clone().ok_or_else(|| anyhow!("Sitzung beendet"))?
         };
-        tx.send(Msg::Chat { text: text.chars().take(4000).collect(), ts })
+        tx.send(Out::Msg(Msg::Chat { text: text.chars().take(4000).collect(), ts }))
             .map_err(|_| anyhow!("Sitzung beendet"))?;
         self.push_chat(id, true, text, ts);
         Ok(())
@@ -428,7 +597,7 @@ impl Sessions {
         let tx = self.entries.lock().expect("lock").get(id).and_then(|e| e.tx.clone());
         match tx {
             Some(tx) => {
-                let _ = tx.send(Msg::Bye { reason: "Sitzung beendet".into() });
+                let _ = tx.send(Out::Msg(Msg::Bye { reason: "Sitzung beendet".into() }));
             }
             None => self.close(id, "Sitzung beendet"),
         }
@@ -868,8 +1037,16 @@ fn report(state: &AgentState, id: &str, event: SessionEventKind, method: Option<
 // ---------------------------------------------------------------------------
 
 async fn run_session(state: &AgentState, id: &str, mut link: Link, mut chan: SecureChannel) -> String {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
     state.sessions.set_tx(id, tx);
+    let role = state
+        .sessions
+        .entries
+        .lock()
+        .expect("lock")
+        .get(id)
+        .map(|e| e.info.role)
+        .unwrap_or(SessionRole::Viewer);
     let mut keepalive = tokio::time::interval(KEEPALIVE);
     let mut last_rx = Instant::now();
 
@@ -882,17 +1059,46 @@ async fn run_session(state: &AgentState, id: &str, mut link: Link, mut chan: Sec
                     Err(e) => break format!("Verbindung verloren ({e})"),
                 };
                 last_rx = Instant::now();
-                match chan.open(&raw) {
-                    Ok(Msg::Chat { text, ts }) => state.sessions.push_chat(id, false, text, ts),
-                    Ok(Msg::Bye { reason }) => break reason,
-                    Ok(_) => {}
+                let plain = match chan.open_bytes(&raw) {
+                    Ok(p) => p,
                     Err(e) => break format!("{e:#}"),
+                };
+                if session::is_binary(&plain) {
+                    // Bilder kommen nur beim Supporter an
+                    if role == SessionRole::Viewer {
+                        state.sessions.to_views(id, plain);
+                    }
+                    continue;
+                }
+                let msg: Msg = match serde_json::from_slice(&plain) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        // Unbekannte Nachricht (neuere Gegenstelle) – überspringen statt abbrechen
+                        tracing::debug!("Unbekannte Sitzungsnachricht: {e}");
+                        continue;
+                    }
+                };
+                match msg {
+                    Msg::Chat { text, ts } => state.sessions.push_chat(id, false, text, ts),
+                    Msg::Bye { reason } => break reason,
+                    m if role == SessionRole::Host && m.is_desktop_request() => {
+                        state.sessions.host_desktop_request(id, m);
+                    }
+                    m if role == SessionRole::Viewer && m.is_desktop_reply() => {
+                        if let Ok(bytes) = serde_json::to_vec(&m) {
+                            state.sessions.to_views(id, bytes);
+                        }
+                    }
+                    _ => {}
                 }
             }
             out = rx.recv() => {
-                let Some(msg) = out else { break "Sitzung beendet".into() };
-                let bye = matches!(msg, Msg::Bye { .. });
-                match chan.seal(&msg) {
+                let Some(out) = out else { break "Sitzung beendet".into() };
+                let (sealed, bye) = match out {
+                    Out::Msg(msg) => (chan.seal(&msg), matches!(msg, Msg::Bye { .. })),
+                    Out::Raw(bytes) => (chan.seal_bytes(&bytes), false),
+                };
+                match sealed {
                     Ok(frame) => {
                         if link.writer.send(frame).await.is_err() {
                             break "Verbindung verloren".into();

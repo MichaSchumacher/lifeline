@@ -86,7 +86,10 @@
           <div class="muted small-text" id="session-state"></div>
           <div class="timer mono" id="session-timer"></div>
         </div>
-        <button class="danger small" id="session-close">Beenden</button>
+        <div class="btns">
+          <button class="primary small hidden" id="session-screen">Bildschirm</button>
+          <button class="danger small" id="session-close">Beenden</button>
+        </div>
       </div>
       <div id="chat" class="chat"></div>
       <form id="chat-form" class="chat-form">
@@ -170,6 +173,13 @@
             <button type="submit" class="primary small">Speichern</button>
           </div>
         </form>
+      </div>
+
+      <div class="row column hidden" id="perm-row">
+        <strong>Berechtigungen für Fernwartung</strong>
+        <div class="muted small-text">Damit Supporter deinen Bildschirm sehen und steuern können</div>
+        <div class="perm"><span id="perm-screen">Bildschirmaufnahme</span><button class="ghost small" data-perm="screen">Erlauben …</button></div>
+        <div class="perm"><span id="perm-input">Bedienungshilfen (Maus &amp; Tastatur)</span><button class="ghost small" data-perm="input">Erlauben …</button></div>
       </div>
 
       <div class="row column">

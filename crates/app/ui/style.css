@@ -126,3 +126,7 @@ footer { padding: 8px 18px 14px; text-align: center; }
 .book-form .check { flex-direction: row; align-items: center; gap: 6px; display: flex; }
 .add-entry { margin-top: 6px; width: 100%; }
 button.link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 6px 0 0; text-align: left; }
+
+.perm { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.perm span.ok::before { content: "✓ "; color: var(--accent); }
+.perm span.missing::before { content: "! "; color: var(--danger); font-weight: 700; }
