@@ -64,9 +64,7 @@
         "preRemoveScript": "linux/prerm.sh",
         "section": "net",
         "depends": [
-          "libpipewire-0.3-0t64 | libpipewire-0.3-0",
-          "libxkbcommon-x11-0",
-          "libxcb-randr0"
+          "libxkbcommon-x11-0"
         ]
       }
     }

@@ -18,7 +18,8 @@ use lifeline_protocol::{
     session::{encode_frame, MonitorInfo, Msg},
 };
 use tokio::sync::mpsc::UnboundedSender;
-use xcap::Monitor;
+
+use backend::Screen;
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(66); // ~15 Bilder/s
 const MAX_IN_FLIGHT: u32 = 2;
@@ -58,31 +59,141 @@ impl Drop for Capture {
 
 /// Alle Bildschirme des Geräts
 pub fn monitors() -> Vec<MonitorInfo> {
-    let Ok(list) = Monitor::all() else { return Vec::new() };
-    list.iter()
-        .filter_map(|m| {
-            Some(MonitorInfo {
-                id: m.id().ok()?.to_string(),
-                name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
-                x: m.x().ok()?,
-                y: m.y().ok()?,
-                width: m.width().ok()?,
-                height: m.height().ok()?,
-                scale: m.scale_factor().unwrap_or(1.0),
-                primary: m.is_primary().unwrap_or(false),
-            })
-        })
-        .collect()
+    backend::list().into_iter().map(|(info, _)| info).collect()
 }
 
-fn find_monitor(id: Option<&str>) -> Option<Monitor> {
-    let list = Monitor::all().ok()?;
-    if let Some(id) = id {
-        if let Some(m) = list.iter().find(|m| m.id().map(|x| x.to_string()).as_deref() == Ok(id)) {
-            return Some(m.clone());
+fn find_monitor(id: Option<&str>) -> Option<Screen> {
+    let mut list = backend::list();
+    let pos = id
+        .and_then(|id| list.iter().position(|(i, _)| i.id == id))
+        .or_else(|| list.iter().position(|(i, _)| i.primary))
+        .or(if list.is_empty() { None } else { Some(0) })?;
+    Some(list.swap_remove(pos).1)
+}
+
+/// macOS & Windows: xcap
+#[cfg(not(target_os = "linux"))]
+mod backend {
+    use lifeline_protocol::session::MonitorInfo;
+    use xcap::Monitor;
+
+    pub struct Screen(Monitor);
+
+    pub fn list() -> Vec<(MonitorInfo, Screen)> {
+        let Ok(list) = Monitor::all() else { return Vec::new() };
+        list.into_iter()
+            .filter_map(|m| {
+                let info = MonitorInfo {
+                    id: m.id().ok()?.to_string(),
+                    name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
+                    x: m.x().ok()?,
+                    y: m.y().ok()?,
+                    width: m.width().ok()?,
+                    height: m.height().ok()?,
+                    scale: m.scale_factor().unwrap_or(1.0),
+                    primary: m.is_primary().unwrap_or(false),
+                };
+                Some((info, Screen(m)))
+            })
+            .collect()
+    }
+
+    impl Screen {
+        /// → RGBA-Pixel, Breite, Höhe
+        pub fn capture(&mut self) -> Result<(Vec<u8>, u32, u32), String> {
+            let img = self.0.capture_image().map_err(|e| e.to_string())?;
+            let (w, h) = (img.width(), img.height());
+            Ok((img.into_raw(), w, h))
         }
     }
-    list.iter().find(|m| m.is_primary().unwrap_or(false)).or(list.first()).cloned()
+}
+
+/// Linux: X11 direkt (RandR-Monitore + GetImage). Wayland-Sitzungen laufen
+/// über XWayland nur eingeschränkt – dafür folgt später das Bildschirm-Portal.
+#[cfg(target_os = "linux")]
+mod backend {
+    use lifeline_protocol::session::MonitorInfo;
+    use x11rb::{
+        connection::Connection,
+        protocol::{
+            randr::ConnectionExt as _,
+            xproto::{ConnectionExt as _, ImageFormat, Window},
+        },
+        rust_connection::RustConnection,
+    };
+
+    pub struct Screen {
+        conn: RustConnection,
+        root: Window,
+        x: i16,
+        y: i16,
+        width: u16,
+        height: u16,
+    }
+
+    pub fn list() -> Vec<(MonitorInfo, Screen)> {
+        list_inner().unwrap_or_default()
+    }
+
+    fn list_inner() -> Result<Vec<(MonitorInfo, Screen)>, Box<dyn std::error::Error>> {
+        let (conn, n) = x11rb::connect(None)?;
+        let root = conn.setup().roots[n].root;
+        let (rw, rh) = (conn.setup().roots[n].width_in_pixels, conn.setup().roots[n].height_in_pixels);
+        let mons = conn.randr_get_monitors(root, true)?.reply()?.monitors;
+        let mut out = Vec::new();
+        if mons.is_empty() {
+            let info = MonitorInfo { id: "0".into(), name: "Bildschirm".into(), x: 0, y: 0, width: rw as u32, height: rh as u32, scale: 1.0, primary: true };
+            out.push((info, Screen { conn, root, x: 0, y: 0, width: rw, height: rh }));
+            return Ok(out);
+        }
+        for m in mons {
+            let name = conn
+                .get_atom_name(m.name)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| String::from_utf8_lossy(&r.name).into_owned())
+                .unwrap_or_default();
+            let info = MonitorInfo {
+                id: m.name.to_string(),
+                name,
+                x: m.x as i32,
+                y: m.y as i32,
+                width: m.width as u32,
+                height: m.height as u32,
+                scale: 1.0,
+                primary: m.primary,
+            };
+            // je Bildschirm eine eigene Verbindung (Aufnahme läuft in eigenem Thread)
+            let (c, _) = x11rb::connect(None)?;
+            out.push((info, Screen { conn: c, root, x: m.x, y: m.y, width: m.width, height: m.height }));
+        }
+        Ok(out)
+    }
+
+    impl Screen {
+        pub fn capture(&mut self) -> Result<(Vec<u8>, u32, u32), String> {
+            let reply = self
+                .conn
+                .get_image(ImageFormat::Z_PIXMAP, self.root, self.x, self.y, self.width, self.height, !0)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?;
+            let (w, h) = (self.width as usize, self.height as usize);
+            let data = reply.data;
+            if data.len() < w * h * 4 {
+                return Err(format!("Farbtiefe {} wird nicht unterstützt", reply.depth));
+            }
+            // BGRX → RGBA
+            let mut rgba = vec![0u8; w * h * 4];
+            for (src, dst) in data.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+                dst[3] = 255;
+            }
+            Ok((rgba, w as u32, h as u32))
+        }
+    }
 }
 
 /// Startet die Aufnahme; `once` = genau ein Bild in voller Auflösung (Screenshot)
@@ -141,7 +252,7 @@ fn run(
     let mut seq: u32 = 0;
     let mut last_hash: u64 = 0;
     let mut last_sent = Instant::now() - REFRESH;
-    let mut monitor: Option<(Option<String>, Monitor)> = None;
+    let mut monitor: Option<(Option<String>, Screen)> = None;
     let mut failures = 0u32;
 
     while !stop.load(Ordering::Relaxed) || once {
@@ -163,7 +274,7 @@ fn run(
         if monitor.as_ref().map(|(id, _)| id != &p.monitor).unwrap_or(true) {
             monitor = find_monitor(p.monitor.as_deref()).map(|m| (p.monitor.clone(), m));
         }
-        let Some((_, m)) = &monitor else {
+        let Some((_, m)) = monitor.as_mut() else {
             error(&out, &session, stream, "Kein Bildschirm gefunden".into());
             std::thread::sleep(Duration::from_secs(2));
             if once {
@@ -172,7 +283,7 @@ fn run(
             continue;
         };
 
-        let img = match m.capture_image() {
+        let (raw, w, h) = match m.capture() {
             Ok(i) => {
                 failures = 0;
                 i
@@ -191,10 +302,9 @@ fn run(
             }
         };
 
-        let (w, h) = (img.width(), img.height());
         let max_w = if once { u32::MAX } else { p.max_width.clamp(320, 7680) };
         let factor = w.div_ceil(max_w).max(1);
-        let (data, dw, dh) = downscale(img.as_raw(), w, h, factor);
+        let (data, dw, dh) = downscale(&raw, w, h, factor);
         let hash = quick_hash(&data);
         if !once && hash == last_hash && last_sent.elapsed() < REFRESH {
             sleep_rest(started);
