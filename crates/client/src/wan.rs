@@ -125,7 +125,8 @@ async fn connect_once(state: &Arc<AgentState>, server: &str) -> anyhow::Result<O
                 if let ServerMessage::SessionReady { request_id, .. }
                     | ServerMessage::SessionFailed { request_id, .. }
                     | ServerMessage::LoginResult { request_id, .. }
-                    | ServerMessage::DeviceList { request_id, .. } = &msg
+                    | ServerMessage::DeviceList { request_id, .. }
+                    | ServerMessage::AddressBook { request_id, .. } = &msg
                 {
                     let rid = request_id.clone();
                     state.sessions.deliver(&rid, msg.clone());
@@ -166,7 +167,8 @@ async fn connect_once(state: &Arc<AgentState>, server: &str) -> anyhow::Result<O
                         state.set_account(account);
                     }
                     ServerMessage::SessionReady { .. } | ServerMessage::SessionFailed { .. }
-                    | ServerMessage::LoginResult { .. } | ServerMessage::DeviceList { .. } => {}
+                    | ServerMessage::LoginResult { .. } | ServerMessage::DeviceList { .. }
+                    | ServerMessage::AddressBook { .. } => {}
                 }
             }
             Some(out) = out_rx.recv() => {

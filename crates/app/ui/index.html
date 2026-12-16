@@ -52,8 +52,26 @@
           </div>
           <button class="ghost small" id="logout">Abmelden</button>
         </div>
-        <input id="device-search" placeholder="Geräte suchen …" autocomplete="off">
+        <div class="seg" id="book-tabs" role="tablist">
+          <button data-tab="fav" role="tab">★ Favoriten</button>
+          <button data-tab="book" role="tab">Adressbuch</button>
+          <button data-tab="all" role="tab">Alle Geräte</button>
+        </div>
+        <input id="device-search" placeholder="Suchen nach Name, ID, Notiz …" autocomplete="off">
         <div id="device-list" class="device-list"></div>
+        <form id="book-form" class="book-form hidden">
+          <div class="label" id="book-form-title">Eintrag</div>
+          <label>ID<input name="device_id" inputmode="numeric" placeholder="123 456 789" required autocomplete="off"></label>
+          <label>Bezeichnung<input name="label" maxlength="80" placeholder="z. B. Büro-PC Mama" autocomplete="off"></label>
+          <label>Notiz<textarea name="note" maxlength="500" rows="2" placeholder="optional"></textarea></label>
+          <label class="check"><input type="checkbox" name="favorite"> Favorit</label>
+          <div class="btns end">
+            <button type="button" class="danger small hidden" id="book-delete">Löschen</button>
+            <button type="button" class="ghost small" id="book-cancel">Abbrechen</button>
+            <button type="submit" class="primary small">Speichern</button>
+          </div>
+        </form>
+        <button class="ghost small add-entry" id="book-add">+ Eintrag hinzufügen</button>
       </div>
     </section>
 
@@ -87,6 +105,7 @@
           <button type="submit" class="primary" data-mode="password">Verbinden</button>
           <button type="submit" class="ghost" data-mode="request">Anfrage senden</button>
         </div>
+        <button type="button" class="link small-text" id="connect-save">☆ ID ins Adressbuch übernehmen</button>
       </form>
     </section>
 

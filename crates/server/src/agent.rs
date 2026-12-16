@@ -20,7 +20,7 @@ use dashmap::DashMap;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use lifeline_protocol::{
     auth_payload, AccountInfo, AgentMessage, ClientKind, DeviceId, DeviceInfo, EnrollRequest,
-    EnrollResponse, RemoteDevice, Rights, ServerMessage, SessionEventKind, SessionKind,
+    EnrollResponse, AddressEntry, AddressOp, RemoteDevice, Rights, ServerMessage, SessionEventKind, SessionKind,
     PROTOCOL_VERSION,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -358,6 +358,13 @@ async fn handle_socket(st: AppState, socket: WebSocket, ip: String) -> anyhow::R
                                     let devices = devices_for(&st, device_uuid).await.unwrap_or_default();
                                     sink.send(encode(&ServerMessage::DeviceList { request_id, devices })).await?;
                                 }
+                                Ok(AgentMessage::AddressBook { request_id, op }) => {
+                                    let reply = match address_book(&st, device_uuid, op).await {
+                                        Ok(entries) => ServerMessage::AddressBook { request_id, entries, error: None },
+                                        Err(e) => ServerMessage::AddressBook { request_id, entries: Vec::new(), error: Some(e) },
+                                    };
+                                    sink.send(encode(&reply)).await?;
+                                }
                                 Ok(AgentMessage::SessionEvent { session_id, event, method, peer_name }) => {
                                     let action = match event {
                                         SessionEventKind::Started => "session_started",
@@ -679,6 +686,72 @@ async fn devices_for(st: &AppState, requester_uuid: Uuid) -> anyhow::Result<Vec<
             os,
             client_kind: ClientKind::parse(&kind).unwrap_or(ClientKind::Host),
             rights: rights_for(&st.db, user_id, &account.role, group_id).await,
+        });
+    }
+    Ok(out)
+}
+
+/// Adressbuch des am Gerät angemeldeten Kontos ändern und vollständig zurückgeben
+async fn address_book(st: &AppState, requester_uuid: Uuid, op: AddressOp) -> Result<Vec<AddressEntry>, String> {
+    let Some((user_id, account)) = account_for_device(&st.db, requester_uuid).await else {
+        return Err("Bitte zuerst mit deinem Konto anmelden".into());
+    };
+    let internal = |_| "Interner Fehler".to_string();
+    match op {
+        AddressOp::List => {}
+        AddressOp::Save { device_id, label, note, favorite } => {
+            let label: String = label.trim().chars().take(80).collect();
+            let note: String = note.trim().chars().take(500).collect();
+            sqlx::query(
+                "INSERT INTO address_book (user_id, device_id, label, note, favorite) VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (user_id, device_id) DO UPDATE
+                 SET label = EXCLUDED.label, note = EXCLUDED.note, favorite = EXCLUDED.favorite",
+            )
+            .bind(user_id).bind(device_id.0 as i32).bind(label).bind(note).bind(favorite)
+            .execute(&st.db).await.map_err(internal)?;
+        }
+        AddressOp::Delete { device_id } => {
+            sqlx::query("DELETE FROM address_book WHERE user_id = $1 AND device_id = $2")
+                .bind(user_id).bind(device_id.0 as i32)
+                .execute(&st.db).await.map_err(internal)?;
+        }
+        AddressOp::Touch { device_id } => {
+            sqlx::query("UPDATE address_book SET last_used_at = now() WHERE user_id = $1 AND device_id = $2")
+                .bind(user_id).bind(device_id.0 as i32)
+                .execute(&st.db).await.map_err(internal)?;
+        }
+    }
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(i32, String, String, bool, Option<i64>, Option<String>, Option<String>, Option<bool>, Option<String>, Option<Uuid>)> =
+        sqlx::query_as(
+            "SELECT a.device_id, a.label, a.note, a.favorite,
+                    EXTRACT(EPOCH FROM a.last_used_at)::BIGINT,
+                    COALESCE(d.name, d.hostname), d.os, d.online, d.client_kind, d.device_group_id
+             FROM address_book a LEFT JOIN devices d ON d.device_id = a.device_id
+             WHERE a.user_id = $1
+             ORDER BY a.favorite DESC, lower(COALESCE(NULLIF(a.label, ''), d.name, d.hostname, '')), a.device_id",
+        )
+        .bind(user_id)
+        .fetch_all(&st.db)
+        .await
+        .map_err(internal)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (num, label, note, favorite, last_used, name, os, online, kind, group) in rows {
+        let rights = if kind.is_some() {
+            rights_for(&st.db, user_id, &account.role, group).await
+        } else {
+            Rights::default()
+        };
+        out.push(AddressEntry {
+            device_id: DeviceId(num as u32),
+            label,
+            note,
+            favorite,
+            device_name: name,
+            online: online.unwrap_or(false),
+            os,
+            rights,
+            last_used,
         });
     }
     Ok(out)

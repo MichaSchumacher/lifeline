@@ -312,6 +312,7 @@ $("#connect-form").onsubmit = async (e) => {
   try {
     const r = await invoke("connect", { target: String(f.get("target")), password, direct: false });
     if (r.session) { currentSession = r.session.id; chatSince = 0; $("#chat").innerHTML = ""; renderSession(r.session); }
+    touchBook(f.get("target"));
     e.target.reset();
   } catch (err) {
     error(String(err));
@@ -360,6 +361,7 @@ $("#login-form").onsubmit = async (e) => {
     $("#login-totp").classList.add("hidden");
     toast("Angemeldet");
     loadDevices();
+    loadBook();
     render();
   } catch (err) {
     if (String(err) === "totp_required") {
@@ -373,38 +375,176 @@ $("#login-form").onsubmit = async (e) => {
 };
 
 $("#logout").onclick = async () => {
-  try { st = await invoke("logout"); devices = []; render(); } catch (err) { error(String(err)); }
+  try { st = await invoke("logout"); devices = []; book = []; bookLoaded = false; render(); } catch (err) { error(String(err)); }
 };
 
 $("#device-search").oninput = (e) => { deviceFilter = e.target.value.toLowerCase().replace(/\s/g, ""); renderDevices(); };
 
-async function loadDevices() {
+// --- Adressbuch & Favoriten ---------------------------------------------------------
+let book = [];
+let bookTab = localStorage.getItem("ll-book-tab") || "fav";
+let bookLoaded = false;
+
+for (const b of document.querySelectorAll("#book-tabs button")) {
+  b.onclick = () => {
+    bookTab = b.dataset.tab;
+    try { localStorage.setItem("ll-book-tab", bookTab); } catch { /* egal */ }
+    renderDevices();
+  };
+}
+
+async function loadBook() {
   if (!st?.account) return;
-  try { devices = await invoke("list_devices"); renderDevices(); } catch { /* offline */ }
+  try { book = await invoke("address_book", { op: { op: "list" } }); bookLoaded = true; renderDevices(); } catch { /* offline */ }
+}
+
+async function bookOp(op, okText) {
+  try {
+    book = await invoke("address_book", { op });
+    bookLoaded = true;
+    if (okText) toast(okText);
+    renderDevices();
+    return true;
+  } catch (err) { error(String(err)); return false; }
+}
+
+const bookEntry = (id) => book.find((e) => e.device_id === Number(id));
+
+function toggleFavorite(id, name) {
+  const e = bookEntry(id);
+  if (e) return bookOp({ op: "save", device_id: e.device_id, label: e.label, note: e.note, favorite: !e.favorite }, e.favorite ? "Aus Favoriten entfernt" : "Zu Favoriten hinzugefügt");
+  return bookOp({ op: "save", device_id: Number(id), label: name || "", note: "", favorite: true }, "Zu Favoriten hinzugefügt");
+}
+
+function openBookForm(entry, presetId) {
+  const f = $("#book-form");
+  f.classList.remove("hidden");
+  $("#book-add").classList.add("hidden");
+  $("#book-form-title").textContent = entry ? "Eintrag bearbeiten" : "Neuer Eintrag";
+  f.device_id.value = entry ? fmtId(entry.device_id) : (presetId ? fmtId(presetId) : "");
+  f.device_id.readOnly = !!entry;
+  f.label.value = entry?.label || "";
+  f.note.value = entry?.note || "";
+  f.favorite.checked = entry ? entry.favorite : bookTab === "fav";
+  $("#book-delete").classList.toggle("hidden", !entry);
+  (entry ? f.label : f.device_id).focus();
+}
+function closeBookForm() {
+  $("#book-form").classList.add("hidden");
+  $("#book-add").classList.remove("hidden");
+  $("#book-form").reset();
+}
+$("#book-add").onclick = () => openBookForm(null);
+$("#book-cancel").onclick = closeBookForm;
+$("#book-delete").onclick = async () => {
+  const id = Number($("#book-form").device_id.value.replace(/\D/g, ""));
+  if (await bookOp({ op: "delete", device_id: id }, "Eintrag gelöscht")) closeBookForm();
+};
+$("#book-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const id = f.device_id.value.replace(/\D/g, "");
+  if (id.length !== 9) return error("Die ID hat 9 Ziffern");
+  error("");
+  const ok = await bookOp({ op: "save", device_id: Number(id), label: f.label.value, note: f.note.value, favorite: f.favorite.checked }, "Gespeichert");
+  if (ok) closeBookForm();
+};
+$("#connect-save").onclick = () => {
+  if (!st?.account) return error("Für das Adressbuch bitte zuerst mit deinem Konto anmelden");
+  const id = $("#connect-form [name=target]").value.replace(/\D/g, "");
+  if (bookTab === "all") bookTab = "book";
+  renderDevices();
+  openBookForm(bookEntry(id) || null, id.length === 9 ? id : "");
+};
+
+function rowFor({ id, title, sub, note, online, rights, favorite, entry, name }) {
+  const row = document.createElement("div");
+  row.className = "device " + (online ? "online" : "offline");
+  row.innerHTML = '<button class="star" type="button"></button><span class="dot"></span><div class="meta"><div></div><div class="muted small-text"></div></div>';
+  const star = row.querySelector(".star");
+  star.textContent = favorite ? "★" : "☆";
+  star.classList.toggle("on", !!favorite);
+  star.title = favorite ? "Aus Favoriten entfernen" : "Zu Favoriten";
+  star.onclick = () => toggleFavorite(id, name);
+  row.querySelector(".meta div").textContent = title;
+  row.querySelector(".meta .muted").textContent = sub;
+  if (note) {
+    const n = document.createElement("div");
+    n.className = "muted small-text note";
+    n.textContent = note;
+    row.querySelector(".meta").appendChild(n);
+  }
+  if (entry !== undefined) {
+    const ed = document.createElement("button");
+    ed.className = "edit";
+    ed.type = "button";
+    ed.textContent = "✎";
+    ed.title = entry ? "Bearbeiten" : "Ins Adressbuch";
+    ed.onclick = () => openBookForm(entry, id);
+    row.appendChild(ed);
+  }
+  if (online) {
+    const direct = rights?.control;
+    const b = document.createElement("button");
+    b.className = direct ? "primary" : "ghost";
+    b.textContent = direct ? "Verbinden" : "Anfrage";
+    b.title = direct ? "Direkt über deine Konto-Rechte" : "Benutzer am Gerät muss zustimmen";
+    b.onclick = () => startSession(String(id), null, !!direct);
+    row.appendChild(b);
+  } else {
+    const b = document.createElement("button");
+    b.className = "ghost";
+    b.textContent = "ID";
+    b.title = "ID ins Verbinden-Feld übernehmen (z. B. für LAN oder Passwort)";
+    b.onclick = () => { $("#connect-form [name=target]").value = fmtId(id); $("#connect-form [name=password]").focus(); };
+    row.appendChild(b);
+  }
+  return row;
+}
+
+function ago(ts) {
+  if (!ts) return "";
+  const d = Date.now() / 1000 - ts;
+  if (d < 3600) return `vor ${Math.max(1, Math.round(d / 60))} min`;
+  if (d < 86400) return `vor ${Math.round(d / 3600)} h`;
+  return `vor ${Math.round(d / 86400)} Tagen`;
 }
 
 function renderDevices() {
+  for (const b of document.querySelectorAll("#book-tabs button")) b.classList.toggle("active", b.dataset.tab === bookTab);
   const box = $("#device-list");
-  const list = devices.filter((d) => !deviceFilter ||
-    `${d.name}${d.group || ""}${d.device_id}`.toLowerCase().replace(/\s/g, "").includes(deviceFilter));
-  box.innerHTML = list.length ? "" : '<p class="muted small-text">Keine Geräte freigegeben</p>';
-  for (const d of list) {
-    const row = document.createElement("div");
-    row.className = "device " + (d.online ? "online" : "offline");
-    row.innerHTML = '<span class="dot"></span><div class="meta"><div></div><div class="muted small-text"></div></div>';
-    row.querySelector(".meta div").textContent = d.name;
-    row.querySelector(".meta .muted").textContent = `${fmtId(d.device_id)}${d.group ? " · " + d.group : ""}`;
-    if (d.online) {
-      const direct = d.rights?.control;
-      const b = document.createElement("button");
-      b.className = direct ? "primary" : "ghost";
-      b.textContent = direct ? "Verbinden" : "Anfrage";
-      b.title = direct ? "Direkt über deine Konto-Rechte" : "Benutzer am Gerät muss zustimmen";
-      b.onclick = () => startSession(String(d.device_id), null, direct);
-      row.appendChild(b);
+  const match = (txt) => !deviceFilter || txt.toLowerCase().replace(/\s/g, "").includes(deviceFilter);
+  box.innerHTML = "";
+  let rows = [];
+  if (bookTab === "all") {
+    rows = devices
+      .filter((d) => match(`${d.name}${d.group || ""}${d.device_id}`))
+      .map((d) => {
+        const e = bookEntry(d.device_id);
+        return rowFor({
+          id: d.device_id, name: d.name, title: e?.label || d.name,
+          sub: `${fmtId(d.device_id)}${d.group ? " · " + d.group : ""}`,
+          online: d.online, rights: d.rights, favorite: e?.favorite, entry: e || null,
+        });
+      });
+    if (!rows.length) box.innerHTML = '<p class="muted small-text">Keine Geräte freigegeben</p>';
+  } else {
+    rows = book
+      .filter((e) => bookTab === "book" || e.favorite)
+      .filter((e) => match(`${e.label}${e.device_name || ""}${e.note}${e.device_id}`))
+      .map((e) => rowFor({
+        id: e.device_id, name: e.device_name, title: e.label || e.device_name || fmtId(e.device_id),
+        sub: [fmtId(e.device_id), e.label && e.device_name ? e.device_name : "", e.device_name ? "" : "unbekannt", ago(e.last_used)].filter(Boolean).join(" · "),
+        note: e.note, online: e.online, rights: e.rights, favorite: e.favorite, entry: e,
+      }));
+    if (!rows.length) {
+      box.innerHTML = bookTab === "fav"
+        ? '<p class="muted small-text">Noch keine Favoriten – tippe bei einem Gerät auf ☆.</p>'
+        : '<p class="muted small-text">Das Adressbuch ist leer.</p>';
     }
-    box.appendChild(row);
   }
+  for (const r of rows) box.appendChild(r);
+  $("#book-add").classList.toggle("hidden", bookTab === "all" || !$("#book-form").classList.contains("hidden"));
 }
 
 async function startSession(target, password, direct) {
@@ -412,10 +552,16 @@ async function startSession(target, password, direct) {
   try {
     const r = await invoke("connect", { target, password, direct });
     if (r.session) { currentSession = r.session.id; chatSince = 0; $("#chat").innerHTML = ""; renderSession(r.session); }
+    touchBook(target);
   } catch (err) { error(String(err)); }
 }
 
-setInterval(loadDevices, 10000);
+function touchBook(target) {
+  const id = Number(String(target).replace(/\D/g, ""));
+  if (st?.account && bookEntry(id)) bookOp({ op: "touch", device_id: id });
+}
+
+setInterval(() => { loadDevices(); loadBook(); }, 10000);
 
 const baseRender = render;
 render = function () {
@@ -430,6 +576,7 @@ render = function () {
     $("#account-name").textContent = st.account.display_name || st.account.username;
     $("#account-role").textContent = `${st.account.username} · ${({ admin: "Admin", technician: "Techniker", viewer: "Nur ansehen" })[st.account.role] || st.account.role}`;
     if (!devices.length) loadDevices();
+    if (!bookLoaded) loadBook();
   }
   renderTabs();
   const nameInput = $("#support-name");

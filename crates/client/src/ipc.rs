@@ -9,11 +9,11 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use crate::state::AgentState;
 
 fn ok_status(state: &AgentState) -> Response {
-    Response { ok: true, error: None, status: Some(state.full_status()), session: None, chat: Vec::new(), devices: Vec::new() }
+    Response { ok: true, error: None, status: Some(state.full_status()), session: None, chat: Vec::new(), devices: Vec::new(), address_book: None }
 }
 
 fn err(e: impl std::fmt::Display) -> Response {
-    Response { ok: false, error: Some(e.to_string()), status: None, session: None, chat: Vec::new(), devices: Vec::new() }
+    Response { ok: false, error: Some(e.to_string()), status: None, session: None, chat: Vec::new(), devices: Vec::new(), address_book: None }
 }
 
 async fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
@@ -76,8 +76,21 @@ async fn handle_request(state: &Arc<AgentState>, req: Request) -> Response {
                 Err(e) => err(format!("{e:#}")),
             }
         }
+        Request::AddressBook { op } => {
+            let rid = format!("book-{}", rand::random::<u32>());
+            let msg = lifeline_protocol::AgentMessage::AddressBook { request_id: rid.clone(), op };
+            match state.sessions.server_call(state, rid, msg, std::time::Duration::from_secs(10)).await {
+                Ok(lifeline_protocol::ServerMessage::AddressBook { error: Some(e), .. }) => err(e),
+                Ok(lifeline_protocol::ServerMessage::AddressBook { entries, .. }) => {
+                    Response { address_book: Some(entries), ..ok_status(state) }
+                }
+                Ok(_) => err("Unerwartete Antwort"),
+                Err(e) if e.to_string() == "offline" => err("Keine Verbindung zum Server"),
+                Err(e) => err(format!("{e:#}")),
+            }
+        }
         Request::SessionPoll { session_id, since } => match state.sessions.poll(&session_id, since) {
-            Some((info, chat)) => Response { ok: true, error: None, status: None, session: Some(info), chat, devices: Vec::new() },
+            Some((info, chat)) => Response { ok: true, error: None, status: None, session: Some(info), chat, devices: Vec::new(), address_book: None },
             None => err("Sitzung unbekannt"),
         },
         Request::SessionSend { session_id, text } => simple(state.sessions.send_chat(&session_id, text)),

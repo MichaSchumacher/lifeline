@@ -70,6 +70,11 @@ async fn logout() -> Result<Status, String> {
 }
 
 #[tauri::command]
+async fn address_book(op: lifeline_protocol::AddressOp) -> Result<Vec<lifeline_protocol::AddressEntry>, String> {
+    Ok(local::call(Request::AddressBook { op }).await?.address_book.unwrap_or_default())
+}
+
+#[tauri::command]
 async fn list_devices() -> Result<Vec<lifeline_protocol::RemoteDevice>, String> {
     Ok(local::call(Request::ListDevices).await?.devices)
 }
@@ -107,8 +112,15 @@ fn update_badge(app: &AppHandle, host_sessions: usize) {
                 }
             }
         }
+        (true, Some(w)) => {
+            // Falls das Badge nur versteckt wurde: wieder einblenden
+            if !w.is_visible().unwrap_or(true) {
+                let _ = w.show();
+                let _ = w.set_always_on_top(true);
+            }
+        }
         (false, Some(w)) => {
-            let _ = w.close();
+            let _ = w.destroy();
         }
         _ => {}
     }
@@ -325,6 +337,7 @@ fn main() {
             session_send,
             session_close,
             approve,
+            address_book,
             set_support_name,
             login,
             logout,
@@ -444,8 +457,10 @@ fn main() {
         .on_window_event(|window, event| {
             // Schließen versteckt nur das Fenster; das Menüleisten-Icon bleibt.
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+                if window.label() == "main" {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
             }
         })
         .run(tauri::generate_context!())

@@ -180,6 +180,8 @@ pub enum AgentMessage {
     UserLogout,
     /// Full-Client: Geräte, die das angemeldete Konto sehen darf
     ListDevices { request_id: String },
+    /// Full-Client: Adressbuch des angemeldeten Kontos lesen/ändern
+    AddressBook { request_id: String, op: AddressOp },
     /// Host meldet Sitzungsereignisse fürs Audit-Log (ohne Inhalte).
     SessionEvent {
         session_id: String,
@@ -239,6 +241,42 @@ pub struct RemoteDevice {
     pub os: String,
     pub client_kind: ClientKind,
     pub rights: Rights,
+}
+
+/// Eintrag im Adressbuch eines Kontos
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddressEntry {
+    pub device_id: DeviceId,
+    /// Eigene Bezeichnung (leer = Gerätename)
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub favorite: bool,
+    /// Vom Server ergänzt
+    #[serde(default)]
+    pub device_name: Option<String>,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub os: Option<String>,
+    #[serde(default)]
+    pub rights: Rights,
+    /// Unix-Zeit der letzten Verbindung über dieses Konto
+    #[serde(default)]
+    pub last_used: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AddressOp {
+    List,
+    /// Anlegen oder ändern (Schlüssel: device_id)
+    Save { device_id: DeviceId, label: String, note: String, favorite: bool },
+    Delete { device_id: DeviceId },
+    /// Verbindung vermerken („zuletzt verbunden“)
+    Touch { device_id: DeviceId },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,6 +347,14 @@ pub enum ServerMessage {
     DeviceList {
         request_id: String,
         devices: Vec<RemoteDevice>,
+    },
+    /// Antwort auf `AgentMessage::AddressBook` (immer die vollständige, aktuelle Liste)
+    AddressBook {
+        request_id: String,
+        #[serde(default)]
+        entries: Vec<AddressEntry>,
+        #[serde(default)]
+        error: Option<String>,
     },
 }
 
@@ -475,6 +521,7 @@ pub mod local {
         Login { username: String, password: String, totp: Option<String> },
         Logout,
         ListDevices,
+        AddressBook { op: super::AddressOp },
         /// Sitzungsstatus + neue Chatzeilen ab `since`
         SessionPoll { session_id: String, since: u64 },
         SessionSend { session_id: String, text: String },
@@ -598,6 +645,8 @@ pub mod local {
         pub chat: Vec<ChatLine>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub devices: Vec<super::RemoteDevice>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub address_book: Option<Vec<super::AddressEntry>>,
     }
 
     pub const SOCKET_NAME: &str = "agent.sock";

@@ -112,3 +112,17 @@ form .btns .primary { width: auto; margin: 0; }
 footer { padding: 8px 18px 14px; text-align: center; }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--accent); color: var(--accent-text);
   padding: 7px 14px; border-radius: 99px; font-weight: 600; font-size: 13px; }
+
+/* Adressbuch / Favoriten */
+.seg { display: flex; gap: 2px; background: var(--bg); border-radius: var(--radius); padding: 2px; margin: 10px 0 8px; }
+.seg button { flex: 1; padding: 6px 4px; font-size: 12px; background: transparent; border: 0; border-radius: calc(var(--radius) - 2px); color: var(--muted); cursor: pointer; }
+.seg button.active { background: var(--card, #fff); color: inherit; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.device .star { background: none; border: 0; padding: 2px 4px; font-size: 16px; line-height: 1; color: var(--muted); cursor: pointer; }
+.device .star.on { color: #f5b301; }
+.device .edit { background: none; border: 0; padding: 2px 6px; color: var(--muted); cursor: pointer; }
+.device .note { font-style: italic; }
+.book-form { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding: 10px; border-radius: var(--radius); background: var(--bg); }
+.book-form textarea { resize: vertical; font: inherit; }
+.book-form .check { flex-direction: row; align-items: center; gap: 6px; display: flex; }
+.add-entry { margin-top: 6px; width: 100%; }
+button.link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 6px 0 0; text-align: left; }
