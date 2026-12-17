@@ -50,14 +50,29 @@ pub async fn run(state: Arc<AgentState>) -> anyhow::Result<()> {
     if crate::state::is_privileged() {
         win::allow_software_sas();
         let mut child: Option<win::Child> = None;
+        let mut started = std::time::Instant::now();
+        let mut quick_exits = 0u32;
         loop {
             let session = win::console_session();
             let alive = child.as_ref().is_some_and(|c| c.session == session && c.running());
             if !alive {
+                let same_session = child.as_ref().is_some_and(|c| c.session == session);
                 if let Some(c) = child.take() {
+                    // Sofort wieder beendet? Dann nicht im Sekundentakt neu starten
+                    if same_session && started.elapsed() < std::time::Duration::from_secs(20) {
+                        quick_exits += 1;
+                    } else {
+                        quick_exits = 0;
+                    }
                     c.kill();
                 }
+                if quick_exits >= 3 {
+                    tracing::warn!("Bildschirm-Helfer beendet sich sofort wieder – neuer Versuch in 60 s");
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    quick_exits = 0;
+                }
                 if let Some(sid) = session {
+                    started = std::time::Instant::now();
                     match win::spawn_helper(sid) {
                         Ok(c) => {
                             tracing::info!("Bildschirm-Helfer in Sitzung {sid} gestartet");

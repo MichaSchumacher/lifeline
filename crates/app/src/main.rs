@@ -372,7 +372,15 @@ fn main() {
         helper::run_standalone();
         return;
     }
+    // Die Oberfläche nie als SYSTEM-Konto öffnen (z. B. versehentlich vom Dienst gestartet)
+    if running_as_system() {
+        return;
+    }
     tauri::Builder::default()
+        // Nur eine Instanz: ein zweiter Start holt das vorhandene Fenster nach vorne
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app);
+        }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -408,7 +416,8 @@ fn main() {
             change_server
         ])
         .setup(|app| {
-            // Reine Menüleisten-App ohne Dock-Symbol
+            // Start als Menüleisten-App; der Full-Client bekommt gleich danach
+            // sein Dock-Symbol (sobald der Gerätetyp bekannt ist)
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
@@ -456,8 +465,25 @@ fn main() {
                 let mut shown_request: Option<String> = None;
                 let mut opened_viewers: std::collections::HashSet<String> = Default::default();
                 let mut tick: u32 = 0;
+                #[cfg(target_os = "macos")]
+                let mut dock_set = false;
                 loop {
                     let status = local::request(Request::Status).await;
+                    // macOS: Full-Client mit Dock-Symbol, reiner Host nur in der Menüleiste
+                    #[cfg(target_os = "macos")]
+                    if let Ok(st) = &status {
+                        let host_only = st.client_kind == Some(lifeline_protocol::ClientKind::Host)
+                            || (st.client_kind.is_none() && st.build_kind == lifeline_protocol::ClientKind::Host);
+                        if !dock_set {
+                            dock_set = true;
+                            if !host_only {
+                                let h = app_handle.clone();
+                                let _ = app_handle.run_on_main_thread(move || {
+                                    let _ = h.set_activation_policy(tauri::ActivationPolicy::Regular);
+                                });
+                            }
+                        }
+                    }
                     // Badge für laufende Host-Sitzungen
                     if let Ok(st) = &status {
                         let hosts = st.sessions.iter().filter(|s| {
@@ -533,6 +559,27 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("Lifeline-App konnte nicht starten");
+        .build(tauri::generate_context!())
+        .expect("Lifeline-App konnte nicht starten")
+        .run(|_app, _event| {
+            // macOS: Klick aufs Dock-Symbol öffnet das Fenster wieder
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = _event {
+                if !has_visible_windows {
+                    show_main(_app);
+                }
+            }
+        });
+}
+
+/// Läuft dieser Prozess als SYSTEM (Windows-Dienstkonto)?
+fn running_as_system() -> bool {
+    #[cfg(windows)]
+    {
+        let profile = std::env::var("USERPROFILE").unwrap_or_default().to_lowercase();
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        return profile.contains("systemprofile") || user.ends_with('$');
+    }
+    #[cfg(not(windows))]
+    false
 }
