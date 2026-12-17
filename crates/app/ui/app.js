@@ -404,6 +404,11 @@ $("#logout").onclick = async () => {
 
 $("#device-search").oninput = (e) => { deviceFilter = e.target.value.toLowerCase().replace(/\s/g, ""); renderDevices(); };
 
+async function loadDevices() {
+  if (!st?.account) return;
+  try { devices = await invoke("list_devices"); renderDevices(); } catch { /* offline */ }
+}
+
 // --- Adressbuch & Favoriten ---------------------------------------------------------
 let book = [];
 let bookTab = localStorage.getItem("ll-book-tab") || "fav";
