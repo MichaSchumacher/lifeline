@@ -410,15 +410,16 @@ function mapCode(code) {
 }
 
 /// Gedrückte Modifikatoren des Ereignisses (+ eingerastete) als Liste von Codes
+/// Gedrückte Modifikatoren: echte Tasten (ggf. ⌘→Strg) + eingerastete Leisten-Tasten (immer wie beschriftet)
 function activeMods(e) {
-  const mods = new Set(latched);
+  const phys = [];
   if (e) {
-    if (e.shiftKey) mods.add("ShiftLeft");
-    if (e.ctrlKey) mods.add("ControlLeft");
-    if (e.altKey) mods.add(e.getModifierState && e.getModifierState("AltGraph") ? "AltRight" : "AltLeft");
-    if (e.metaKey) mods.add("MetaLeft");
+    if (e.shiftKey) phys.push("ShiftLeft");
+    if (e.ctrlKey) phys.push("ControlLeft");
+    if (e.altKey) phys.push(e.getModifierState && e.getModifierState("AltGraph") ? "AltRight" : "AltLeft");
+    if (e.metaKey) phys.push("MetaLeft");
   }
-  return [...mods].map(mapCode);
+  return [...new Set([...phys.map(mapCode), ...latched])];
 }
 
 function pressMods(e, down) {
@@ -438,7 +439,8 @@ function tap(code, e) {
 }
 
 function latchedMapped() {
-  return [...latched].map(mapCode);
+  latchUsed = true; // eine Kombination nutzt die eingerasteten Tasten
+  return [...latched];
 }
 
 function isTextKey(e) {
@@ -512,9 +514,13 @@ function renderKeys() {
   }
 }
 
+let latchUsed = false;
+let tapTimer = null;
+
 function releaseLatched(silent) {
+  clearTimeout(tapTimer);
   if (!latched.size) return;
-  if (!silent) for (const c of [...latched].reverse()) input({ t: "key", code: mapCode(c), down: false });
+  if (!silent) for (const c of [...latched].reverse()) input({ t: "key", code: c, down: false });
   latched.clear();
   renderKeys();
 }
@@ -522,13 +528,28 @@ function releaseLatched(silent) {
 for (const b of document.querySelectorAll("#keys button")) {
   b.onclick = () => {
     if (b.dataset.mod) {
+      // Leisten-Tasten werden immer genau wie beschriftet gesendet (kein ⌘→Strg)
       const code = b.dataset.mod;
       if (latched.has(code)) {
+        // zweiter Klick: loslassen (bei der Windows-Taste = einzelner Tastendruck)
         latched.delete(code);
-        input({ t: "key", code: mapCode(code), down: false });
+        clearTimeout(tapTimer);
+        input({ t: "key", code, down: false });
       } else {
         latched.add(code);
-        input({ t: "key", code: mapCode(code), down: true });
+        latchUsed = false;
+        input({ t: "key", code, down: true });
+        if (b.dataset.tap) {
+          // Windows-Taste: kommt in 1,5 s keine weitere Taste, gilt sie als einzelner Druck
+          clearTimeout(tapTimer);
+          tapTimer = setTimeout(() => {
+            if (latched.has(code) && !latchUsed) {
+              latched.delete(code);
+              input({ t: "key", code, down: false });
+              renderKeys();
+            }
+          }, 1500);
+        }
       }
       renderKeys();
     } else if (b.dataset.key) {
