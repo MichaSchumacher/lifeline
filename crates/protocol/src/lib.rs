@@ -479,6 +479,9 @@ pub mod session {
         Notice { text: String },
         /// Geteilte Zwischenablage (Text, beide Richtungen, nur mit Steuern-Recht)
         Clipboard { text: String },
+        /// Supporter: Systemaudio des Geräts mithören / beenden
+        AudioStart,
+        AudioStop,
     }
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -527,6 +530,8 @@ pub mod session {
                     | Msg::FrameAck { .. }
                     | Msg::Input { .. }
                     | Msg::Clipboard { .. }
+                    | Msg::AudioStart
+                    | Msg::AudioStop
             )
         }
 
@@ -543,6 +548,11 @@ pub mod session {
     /// Stream (1), Sequenz (4), Breite (2), Höhe (2), danach JPEG-Daten.
     pub const MEDIA_FRAME: u8 = 0x01;
     pub const MEDIA_HEADER: usize = 10;
+
+    /// Audiopaket: erstes Byte `MEDIA_AUDIO`, Kanäle (1), Abtastrate (4),
+    /// Anzahl Frames (2), je Kanal Startwert (2) + Schrittindex (1), danach
+    /// IMA-ADPCM (je Frame ein Byte: Kanal 0 im unteren, Kanal 1 im oberen Halbbyte).
+    pub const MEDIA_AUDIO: u8 = 0x02;
 
     pub fn encode_frame(stream: u8, seq: u32, width: u16, height: u16, jpeg: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(MEDIA_HEADER + jpeg.len());

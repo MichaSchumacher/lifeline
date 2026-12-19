@@ -98,7 +98,9 @@ Auch im WAN-Modus bleibt der Datenverkehr im LAN, wenn beide Geräte im selben N
 - [x] Windows: UAC-Abfragen, Anmelde-/Sperrbildschirm und Admin-Fenster sicht- und steuerbar
       (Bildschirm-Helfer läuft als SYSTEM), Strg+Alt+Entf über die Tastenleiste
 - [x] Tastatur: Kombinationen nach Layout des Supporters (QWERTZ), Tottasten (^ ´ `), Ziffernblock
-- [ ] Dateiübertragung, Systemaudio
+- [x] Systemaudio des Geräts mithören (Windows; macOS ab 14.6 mit Berechtigung „Systemaudioaufnahme“),
+      im Bildschirmfenster stummschaltbar
+- [ ] Dateiübertragung; Systemaudio unter Linux
 - [ ] macOS: Eingaben in Passwortdialoge des Systems; Linux: Wayland
 
 Bild und Eingaben laufen am unterstützten Gerät über einen Bildschirm-Helfer: unter Windows

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Lifeline überträgt bei einer Fernwartung den Ton dieses Macs an den Supporter.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Lifeline nimmt bei einer Fernwartung den Systemton dieses Macs auf, um ihn an den Supporter zu übertragen.</string>
+</dict>
+</plist>

@@ -75,12 +75,14 @@ async fn run(mut reader: stream::Reader, mut writer: stream::Writer) {
     // Sitzungen mit Steuern-Recht bekommen die Zwischenablage
     let control_sessions: Arc<Mutex<HashSet<String>>> = Default::default();
     let mut clip: Option<Clip> = None;
+    let mut audios: HashMap<String, crate::audio::Audio> = HashMap::new();
 
     while let Some(pkt) = stream::read_packet(&mut reader).await {
         let Ok(cmd) = serde_json::from_slice::<HelperIn>(&pkt) else { continue };
         match cmd {
             HelperIn::Ended { session } => {
                 captures.retain(|(s, _), _| s != &session);
+                audios.remove(&session);
                 input_warned.remove(&session);
                 let empty = {
                     let mut set = control_sessions.lock().expect("lock");
@@ -130,6 +132,14 @@ async fn run(mut reader: stream::Reader, mut writer: stream::Writer) {
                         captures.insert(key, capture::start(session.clone(), stream, params, out_tx.clone(), false));
                     }
                 }
+                Msg::AudioStart => {
+                    audios
+                        .entry(session.clone())
+                        .or_insert_with(|| crate::audio::start(session.clone(), out_tx.clone()));
+                }
+                Msg::AudioStop => {
+                    audios.remove(&session);
+                }
                 Msg::ScreenStop { stream } => {
                     captures.remove(&(session, stream));
                 }
@@ -157,5 +167,6 @@ async fn run(mut reader: stream::Reader, mut writer: stream::Writer) {
         }
     }
     drop(captures);
+    drop(audios);
     writer_task.abort();
 }

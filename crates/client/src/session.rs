@@ -514,7 +514,7 @@ impl Sessions {
 
     /// Bild des Helfers an den Supporter einer Host-Sitzung
     pub fn from_helper_media(&self, session: &str, frame: Vec<u8>) {
-        if frame.first() == Some(&session::MEDIA_FRAME) {
+        if matches!(frame.first(), Some(&session::MEDIA_FRAME) | Some(&session::MEDIA_AUDIO)) {
             self.send_host(session, Out::Raw(frame));
         }
     }
@@ -543,6 +543,7 @@ impl Sessions {
             (rights, first)
         };
         match &msg {
+            Msg::AudioStart if !rights.view => return,
             Msg::ScreenStart { stream, .. } if !rights.view => {
                 self.send_host(id, Out::Msg(Msg::ScreenError {
                     stream: Some(*stream),

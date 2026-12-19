@@ -145,6 +145,7 @@ async function attach(sid) {
   }
   if (view !== v) { invoke("view_detach", { view: v.id }); return; }
   send({ t: "monitors_request" });
+  if (!CFG.solo && audioOn) send({ t: "audio_start" });
 }
 
 function detach() {
@@ -152,6 +153,7 @@ function detach() {
   const v = view;
   view = null;
   if (v.id != null) {
+    if (!CFG.solo) invoke("view_send", { view: v.id, msg: { t: "audio_stop" } }).catch(() => {});
     invoke("view_send", { view: v.id, msg: { t: "screen_stop", stream: v.stream } })
       .catch(() => {})
       .finally(() => invoke("view_detach", { view: v.id }));
@@ -240,6 +242,7 @@ let drawing = false;
 let queued = null;
 
 function onFrame(v, buf) {
+  if (buf[0] === 2) return onAudio(buf);
   if (buf[0] !== 1 || buf.length < 10) return;
   const stream = buf[1];
   const seq = ((buf[2] << 24) | (buf[3] << 16) | (buf[4] << 8) | buf[5]) >>> 0;
@@ -565,6 +568,77 @@ for (const b of document.querySelectorAll("#keys button")) {
   };
 }
 
+// --- Systemaudio (IMA-ADPCM → Web Audio) ---------------------------------------------
+
+const STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
+  107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+  876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871,
+  5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
+  27086, 29794, 32767];
+const INDEX_ADJ = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+
+let audioOn = (() => { try { return localStorage.getItem("ll-audio") !== "off"; } catch { return true; } })();
+let actx = null;
+let playAt = 0;
+
+function renderAudioBtn() {
+  const b = $("#audio-toggle");
+  b.textContent = audioOn ? "🔊" : "🔇";
+  b.title = audioOn ? "Ton des Geräts stummschalten" : "Ton des Geräts einschalten";
+  b.classList.toggle("hidden", !!CFG.solo);
+}
+$("#audio-toggle").onclick = () => {
+  audioOn = !audioOn;
+  try { localStorage.setItem("ll-audio", audioOn ? "on" : "off"); } catch { /* egal */ }
+  send({ t: audioOn ? "audio_start" : "audio_stop" });
+  if (audioOn) actx?.resume();
+  renderAudioBtn();
+};
+// Browser spielen Ton erst nach einer Bedienung ab
+for (const ev of ["pointerdown", "keydown"]) window.addEventListener(ev, () => actx?.resume(), true);
+
+function onAudio(buf) {
+  if (!audioOn || buf.length < 14) return;
+  const ch = buf[1];
+  const rate = ((buf[2] << 24) | (buf[3] << 16) | (buf[4] << 8) | buf[5]) >>> 0;
+  const frames = (buf[6] << 8) | buf[7];
+  if (ch !== 2 || buf.length < 14 + frames) return;
+  const state = [0, 1].map((c) => {
+    const o = 8 + c * 3;
+    return { pred: ((buf[o] << 8) | buf[o + 1]) << 16 >> 16, index: buf[o + 2] };
+  });
+  if (!actx || actx.sampleRate !== rate) {
+    try { actx = new AudioContext({ sampleRate: rate }); } catch { actx = new AudioContext(); }
+    playAt = 0;
+  }
+  const out = actx.createBuffer(2, frames, rate);
+  const L = out.getChannelData(0), R = out.getChannelData(1);
+  for (let i = 0; i < frames; i++) {
+    const b = buf[14 + i];
+    L[i] = decodeNibble(state[0], b & 15) / 32768;
+    R[i] = decodeNibble(state[1], b >> 4) / 32768;
+  }
+  const now = actx.currentTime;
+  // kleiner Puffer gegen Aussetzer; bei großem Rückstand neu aufsetzen
+  if (playAt < now + 0.02 || playAt > now + 0.6) playAt = now + 0.12;
+  const src = actx.createBufferSource();
+  src.buffer = out;
+  src.connect(actx.destination);
+  src.start(playAt);
+  playAt += frames / rate;
+}
+
+function decodeNibble(s, n) {
+  const step = STEPS[s.index];
+  let vp = step >> 3;
+  if (n & 4) vp += step;
+  if (n & 2) vp += step >> 1;
+  if (n & 1) vp += step >> 2;
+  s.pred = Math.max(-32768, Math.min(32767, n & 8 ? s.pred - vp : s.pred + vp));
+  s.index = Math.max(0, Math.min(88, s.index + INDEX_ADJ[n]));
+  return s.pred;
+}
+
 // --- Start ----------------------------------------------------------------------------
 
 if (CFG.solo) $("#tabs").classList.add("hidden");
@@ -575,6 +649,7 @@ T.event.listen("viewer-focus", (ev) => {
 });
 window.addEventListener("beforeunload", detach);
 renderKeys();
+renderAudioBtn();
 refreshSessions();
 setInterval(refreshSessions, 1000);
 ime.focus();
