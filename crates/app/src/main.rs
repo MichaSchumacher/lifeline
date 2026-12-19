@@ -421,6 +421,49 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
+            // macOS: knappes deutsches App-Menü statt des englischen Standardmenüs
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::menu::Submenu;
+                let app_menu = Submenu::with_items(
+                    app,
+                    "Lifeline",
+                    true,
+                    &[
+                        &PredefinedMenuItem::about(app, Some("Über Lifeline"), None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::hide(app, Some("Lifeline ausblenden"))?,
+                        &PredefinedMenuItem::hide_others(app, Some("Andere ausblenden"))?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::quit(app, Some("Lifeline beenden"))?,
+                    ],
+                )?;
+                let edit_menu = Submenu::with_items(
+                    app,
+                    "Bearbeiten",
+                    true,
+                    &[
+                        &PredefinedMenuItem::undo(app, Some("Widerrufen"))?,
+                        &PredefinedMenuItem::redo(app, Some("Wiederholen"))?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::cut(app, Some("Ausschneiden"))?,
+                        &PredefinedMenuItem::copy(app, Some("Kopieren"))?,
+                        &PredefinedMenuItem::paste(app, Some("Einsetzen"))?,
+                        &PredefinedMenuItem::select_all(app, Some("Alles auswählen"))?,
+                    ],
+                )?;
+                let window_menu = Submenu::with_items(
+                    app,
+                    "Fenster",
+                    true,
+                    &[
+                        &PredefinedMenuItem::minimize(app, Some("Im Dock ablegen"))?,
+                        &PredefinedMenuItem::close_window(app, Some("Schließen"))?,
+                    ],
+                )?;
+                app.set_menu(Menu::with_items(app, &[&app_menu, &edit_menu, &window_menu])?)?;
+            }
+
             // Bildschirm & Eingaben für Fernwartung bereitstellen
             helper::spawn();
 

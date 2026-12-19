@@ -90,11 +90,16 @@ let render = function () {
   $("#footer").textContent = `Version ${st.version} · ${kind === "full" ? "Full" : "Host"}`;
 };
 
+let statusFailures = 0;
 async function refresh() {
   try {
     st = await invoke("status");
+    statusFailures = 0;
     if (!busy) error("");
   } catch (e) {
+    // Einzelne Aussetzer (z. B. Dienst kurz beschäftigt) nicht als „offline“ zeigen
+    statusFailures += 1;
+    if (statusFailures < 3 && st) return;
     st = null;
     if (String(e) !== "service_unavailable") error(String(e));
   }

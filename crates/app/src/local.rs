@@ -40,9 +40,7 @@ pub async fn call(req: Request) -> Result<lifeline_protocol::local::Response, St
         .await
         .map_err(|_| "service_unavailable".to_string())?;
     #[cfg(windows)]
-    let stream = tokio::net::windows::named_pipe::ClientOptions::new()
-        .open(lifeline_protocol::local::PIPE_NAME)
-        .map_err(|_| "service_unavailable".to_string())?;
+    let stream = open_pipe().await.map_err(|_| "service_unavailable".to_string())?;
     let resp = exchange(stream, &req).await?;
     if resp.ok {
         Ok(resp)
@@ -57,14 +55,33 @@ pub async fn request(req: Request) -> Result<Status, String> {
         .await
         .map_err(|_| "service_unavailable".to_string())?;
     #[cfg(windows)]
-    let stream = tokio::net::windows::named_pipe::ClientOptions::new()
-        .open(lifeline_protocol::local::PIPE_NAME)
-        .map_err(|_| "service_unavailable".to_string())?;
+    let stream = open_pipe().await.map_err(|_| "service_unavailable".to_string())?;
 
     let resp = exchange(stream, &req).await?;
     match (resp.ok, resp.status, resp.error) {
         (true, Some(st), _) => Ok(st),
         (_, _, Some(err)) => Err(err),
         _ => Err("Unerwartete Antwort vom Dienst".into()),
+    }
+}
+
+/// Windows: Pipe öffnen. Ist gerade keine freie Pipe-Instanz da (mehrere
+/// gleichzeitige Anfragen), kurz warten statt „Dienst offline“ zu melden.
+#[cfg(windows)]
+pub(crate) async fn open_pipe() -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(lifeline_protocol::local::PIPE_NAME) {
+            Ok(c) => return Ok(c),
+            Err(e)
+                if matches!(e.raw_os_error(), Some(ERROR_PIPE_BUSY) | Some(ERROR_FILE_NOT_FOUND))
+                    && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(e) => return Err(e),
+        }
     }
 }

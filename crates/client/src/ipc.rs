@@ -196,8 +196,16 @@ pub async fn serve(state: Arc<AgentState>) -> anyhow::Result<()> {
     tracing::info!("Lokale Schnittstelle: {}", path.display());
 
     loop {
-        let (stream, _) = listener.accept().await?;
-        tokio::spawn(serve_conn(state.clone(), stream));
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                tokio::spawn(serve_conn(state.clone(), stream));
+            }
+            Err(e) => {
+                // z. B. zu viele offene Dateien – kurz warten, Dienst läuft weiter
+                tracing::warn!("Lokale Verbindung nicht angenommen: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        }
     }
 }
 
@@ -233,10 +241,25 @@ pub async fn serve(state: Arc<AgentState>) -> anyhow::Result<()> {
     let mut server = create_pipe(&sa, true)?;
     tracing::info!("Lokale Schnittstelle: {PIPE_NAME}");
     loop {
-        server.connect().await?;
-        let client = server;
-        server = create_pipe(&sa, false)?;
-        tokio::spawn(serve_conn(state.clone(), client));
+        // Fehler einer einzelnen Verbindung dürfen nie die ganze Schnittstelle
+        // (und damit den Dienst) beenden – nur diese Instanz ersetzen.
+        let connected = server.connect().await;
+        let next = loop {
+            match create_pipe(&sa, false) {
+                Ok(p) => break p,
+                Err(e) => {
+                    tracing::warn!("Neue Pipe-Instanz nicht anlegbar: {e} – neuer Versuch");
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+        };
+        let client = std::mem::replace(&mut server, next);
+        match connected {
+            Ok(()) => {
+                tokio::spawn(serve_conn(state.clone(), client));
+            }
+            Err(e) => tracing::debug!("Verbindung an der Pipe abgebrochen: {e}"),
+        }
     }
 }
 
@@ -293,8 +316,17 @@ fn create_pipe(
 
 #[cfg(windows)]
 pub async fn request(_dir: &Path, req: &Request) -> anyhow::Result<Response> {
-    let client = tokio::net::windows::named_pipe::ClientOptions::new()
-        .open(lifeline_protocol::local::PIPE_NAME)?;
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let client = loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(lifeline_protocol::local::PIPE_NAME) {
+            Ok(c) => break c,
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && std::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
     exchange(client, req).await
 }
 

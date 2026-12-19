@@ -13,9 +13,7 @@ pub async fn open(kind: StreamKind) -> Result<(Reader, Writer), String> {
         .await
         .map_err(|_| "service_unavailable".to_string())?;
     #[cfg(windows)]
-    let stream = tokio::net::windows::named_pipe::ClientOptions::new()
-        .open(lifeline_protocol::local::PIPE_NAME)
-        .map_err(|_| "service_unavailable".to_string())?;
+    let stream = crate::local::open_pipe().await.map_err(|_| "service_unavailable".to_string())?;
 
     let (read, mut write) = tokio::io::split(stream);
     let mut line = serde_json::to_string(&Request::Stream { kind }).map_err(|e| e.to_string())?;
