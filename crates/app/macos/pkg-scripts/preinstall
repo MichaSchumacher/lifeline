@@ -1,4 +1,12 @@
 #!/bin/bash
-# Lifeline: laufenden Dienst vor dem Update stoppen
+# Lifeline: vor dem Update Dienst stoppen und laufende App beenden
+# (sonst läuft die alte Version weiter und die neue startet zusätzlich →
+#  zwei Symbole in der Menüleiste)
 launchctl bootout system/de.lifeline.agent 2>/dev/null || true
+pkill -f "/Applications/Lifeline.app/Contents/MacOS/" 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  pgrep -f "/Applications/Lifeline.app/Contents/MacOS/" >/dev/null || break
+  sleep 0.5
+done
+pkill -9 -f "/Applications/Lifeline.app/Contents/MacOS/" 2>/dev/null || true
 exit 0
